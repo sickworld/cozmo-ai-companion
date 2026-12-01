@@ -69,8 +69,11 @@ class SDKRobot:
     def say_acknowledgement(self, text):
         return self.say(text, interruptible=False)
 
+    def laugh(self):
+        return self.say("Ha, ha, ha!")
+
     def move(self, direction):
-        timeout = 120 if direction in {"dock", "dance"} else 30
+        timeout = 120 if direction in {"dock", "dance", "song"} else 30
         response = self.command({"type": "move", "direction": direction}, timeout=timeout, interruptible=True)
         self.last_move_interrupted = bool(response.get("interrupted"))
         return response["message"]

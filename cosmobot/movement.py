@@ -8,6 +8,8 @@ _DRIVE = re.compile(_PREFIX + r"(?:fahr|fahre|fahrt|fährt|fährst)(?:\s+(?:mal|
 _TURN = re.compile(_PREFIX + r"(?:dreh|drehe|drehst)(?:\s+dich)?(?:\s+(?:mal|bitte))?(?:\s+(?:nach\s+)?(links|rechts))?" + _SUFFIX, re.IGNORECASE)
 _SPIN = re.compile(_PREFIX + r"(?:dreh|drehe|drehst)(?:\s+dich)?(?:\s+(?:mal|bitte))?\s+(?:(?:einmal|ganz)\s+)?im\s+kreis" + _SUFFIX, re.IGNORECASE)
 _DANCE = re.compile(_PREFIX + r"(?:(?:tanz|tanze|tanzen)(?:\s+und\s+(?:beatbox|beatboxe|beatboxen))?|(?:beatbox|beatboxe|beatboxen)\s+und\s+(?:tanz|tanze|tanzen))" + _SUFFIX, re.IGNORECASE)
+_SONG = re.compile(_PREFIX + r"(?:(?:sing|singe|singst|singen)(?:\s+mir)?\s+(?:(?:ein|einmal\s+ein|mal\s+ein)\s+)?(?:kinderlied|lied|alle\s+meine\s+entchen)|(?:sing|singe|singen)(?:\s+mal)?|(?:spiel|spiele)\s+(?:mir\s+)?(?:alle\s+meine\s+entchen|ein\s+kinderlied))" + _SUFFIX, re.IGNORECASE)
+_SONG_QUESTION = re.compile(r"(?:kannst|könntest)\s+du\s+(?:mir\s+)?(?:ein\s+)?(?:kinderlied|lied|alle\s+meine\s+entchen)\s+singen" + _SUFFIX, re.IGNORECASE)
 _LIFT_DOWN = re.compile(_PREFIX + r"(?:(?:gabel|arm)\s+(?:runter|nach\s+unten)|(?:senk|senke)\s+(?:die\s+|deine\s+)?(?:gabel|arm)(?:\s+(?:runter|nach\s+unten))?|(?:mach|mache)\s+(?:die\s+|deine\s+)?(?:gabel|arm)\s+(?:runter|nach\s+unten))" + _SUFFIX, re.IGNORECASE)
 _DOCK = re.compile(
     _PREFIX + r"(?:(?:fahr|fahre|fahrt|fährt|fährst|geh|gehe|gehst)(?:\s+(?:mal|bitte))?\s+"
@@ -32,6 +34,8 @@ def movement_command(text):
         return "spin"
     if _DANCE.fullmatch(text):
         return "dance"
+    if _SONG.fullmatch(text) or _SONG_QUESTION.fullmatch(text):
+        return "song"
     if _LIFT_DOWN.fullmatch(text):
         return "lift_down"
     match = _DRIVE.fullmatch(text)

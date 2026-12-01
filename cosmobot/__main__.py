@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
+import re
 import sys
 import threading
 import time
@@ -14,6 +15,17 @@ from .robot import ConsoleRobot, connect_robot
 from .sdk_robot import connect_sdk
 from .voice import NoSpeechDetected, transcribe, transcribe_recording
 from .wakeword import IdleTick, WakeListener, strip_wake
+
+
+def joke_requested(text, previous_joke=False):
+    """Recognize requests for a joke and short follow-ups in the same conversation."""
+    text = text.lower().strip(" .!?")
+    if re.search(r"\b(?:kein(?:en|e|em|er|es)?|nicht|ohne)\b", text):
+        return False
+    if previous_joke and re.fullmatch(r"(?:ja[, ]+)?(?:bitte\s+)?(?:noch\s+)?(?:einen|einen\s+weiteren|mehr)(?:\s+bitte)?", text):
+        return True
+    return bool(re.search(r"\bwitz(?:e|en)?\b", text) and
+                re.search(r"\b(?:erzähl(?:e|st)?|sag(?:e|st)?|mach(?:e|st)?|kenn(?:st|e)?|hast|will|möchte|noch)\b", text))
 
 
 def listen_for_wake(listener, robot, seconds):
@@ -75,6 +87,7 @@ def main(argv=None):
             followup = False
             low_battery_announced = False
             pending_enrollment_until = 0
+            previous_joke = False
             if automatic:
                 print("Bereit. Sag 'Hallo Cozmo'. Mit Ctrl+C beenden." if listener else
                       "Bereit. Ich höre automatisch zu. Mit Ctrl+C beenden.", flush=True)
@@ -126,6 +139,8 @@ def main(argv=None):
                     movement = movement_command(text)
                     memory_answer = memory.handle(text)
                     capability, value = capability_command(text)
+                    wants_joke = joke_requested(text, previous_joke)
+                    previous_joke = False
                     if pending_enrollment_until and time.monotonic() <= pending_enrollment_until:
                         if capability is None and not movement and memory_answer is None:
                             name = enrollment_name_reply(text)
@@ -164,6 +179,10 @@ def main(argv=None):
                     stopped_move = bool(movement and getattr(robot, "last_move_interrupted", False))
                     say_answer = getattr(robot, "say_acknowledgement", robot.say) if stopped_move else robot.say
                     interrupted = bool(say_answer(answer)) or stopped_move
+                    if not interrupted and wants_joke and not movement and memory_answer is None and capability is None:
+                        previous_joke = True
+                        if hasattr(robot, "laugh"):
+                            interrupted = bool(robot.laugh())
                     if interrupted and not movement and memory_answer is None and capability in {None, "vision"} and hasattr(conversation, "mark_interrupted"):
                         conversation.mark_interrupted()
                     if not interrupted and hasattr(robot, "capability"):
