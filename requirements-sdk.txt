@@ -1,0 +1,7 @@
+# Offizielles SDK und zugehöriges Protokoll; getrennt von der PyCozmo-Umgebung.
+https://cozmosdk.anki.bot/1.4.12/cozmoclad-3.6.6-py3-none-any.whl
+https://cozmosdk.anki.bot/1.4.12/cozmo-1.4.12-py3-none-any.whl
+Pillow>=9,<12
+numpy>=1.23,<2.1
+PyOpenGL>=3.1,<4
+setuptools<81

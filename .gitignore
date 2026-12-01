@@ -1,0 +1,12 @@
+.venv/
+.sdk-venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.DS_Store
+.diagnostics/
+.models/
+.cosmobot-memory.json
+.cosmobot-notes-*
