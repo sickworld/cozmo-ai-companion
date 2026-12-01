@@ -208,7 +208,7 @@ def move_robot(robot, direction, control=None):
     control.check()
     if direction == "dock":
         return dock_robot(robot, control)
-    if direction not in {"forward", "backward", "left", "right", "spin", "dance", "lift_down"}:
+    if direction not in {"forward", "backward", "left", "right", "spin", "dance", "song", "lift_down"}:
         raise ValueError("Unbekannte Bewegungsrichtung")
     if robot.is_on_charger:
         return "Bitte setz mich zuerst neben meine Ladestation auf den Boden."
@@ -218,6 +218,8 @@ def move_robot(robot, direction, control=None):
         return "Hier erkenne ich eine Kante. Bitte setz mich an einen sicheren Platz."
     if direction == "dance":
         return dance_and_beatbox(robot, control)
+    if direction == "song":
+        return sing_childrens_song(robot, control)
     if direction == "lift_down":
         if getattr(robot, "is_carrying_block", False):
             return "Bitte nimm mir zuerst den Würfel ab."
@@ -239,6 +241,79 @@ def move_robot(robot, direction, control=None):
     return {"forward": "Ich bin ein Stück vorgefahren.", "backward": "Ich bin ein Stück zurückgefahren.",
             "left": "Ich habe mich nach links gedreht.", "right": "Ich habe mich nach rechts gedreht.",
             "spin": "Ich habe mich im Kreis gedreht."}[direction]
+
+
+def sing_childrens_song(robot, control):
+    """Play the melody of Alle meine Entchen, moving the lift and head per phrase."""
+    from cozmo.song import NoteDurations, NoteTypes, SongNote
+    from cozmo.util import degrees
+
+    if getattr(robot, "is_carrying_block", False):
+        return "Bitte nimm mir zuerst den Würfel ab."
+
+    # Each phrase is short so movement can follow the melody and stopping remains responsive.
+    phrases = (
+        (("C2", "Quarter"), ("D2", "Quarter"), ("E2", "Quarter"), ("F2", "Quarter"), ("G2", "Half"), ("G2", "Half")),
+        (("A2", "Quarter"), ("A2", "Quarter"), ("A2", "Quarter"), ("A2", "Quarter"), ("G2", "Whole")),
+        (("A2", "Quarter"), ("A2", "Quarter"), ("A2", "Quarter"), ("A2", "Quarter"), ("G2", "Whole")),
+        (("F2", "Quarter"), ("F2", "Quarter"), ("F2", "Quarter"), ("F2", "Quarter"), ("E2", "Half"), ("E2", "Half")),
+        (("D2", "Quarter"), ("D2", "Quarter"), ("D2", "Quarter"), ("D2", "Quarter"), ("C2", "Whole")),
+    )
+
+    def safe():
+        control.check()
+        return not (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected)
+
+    for index, phrase in enumerate(phrases):
+        if not safe():
+            return "Ich habe das Lied angehalten. Bitte stell mich sicher auf den Boden."
+        notes = [SongNote(getattr(NoteTypes, pitch), getattr(NoteDurations, duration)) for pitch, duration in phrase]
+        height = 1.0 if index % 2 == 0 else 0.0
+        angle = degrees(30 if index % 2 == 0 else 0)
+        actions = []
+        try:
+            song = control.start(lambda: robot.play_song(notes))
+            actions.append(song)
+            if not safe():
+                return "Ich habe das Lied angehalten. Bitte stell mich sicher auf den Boden."
+            lift = control.start(lambda: robot.set_lift_height(height, max_speed=2.0, in_parallel=True))
+            actions.append(lift)
+            if not safe():
+                return "Ich habe das Lied angehalten. Bitte stell mich sicher auf den Boden."
+            head = control.start(lambda: robot.set_head_angle(angle, in_parallel=True))
+            actions.append(head)
+            if not wait_for_action(robot, song, timeout=20):
+                control.check()
+                if not getattr(getattr(robot, "conn", None), "is_connected", True):
+                    raise SDKDisconnected("Die Verbindung zur Cozmo-App wurde getrennt. Bitte iPad und USB prüfen.")
+                return "Das Lied konnte ich leider nicht abspielen."
+            control.check()
+            for action, label in ((lift, "Gabel"), (head, "Kopf")):
+                if wait_for_action(robot, action, timeout=5):
+                    control.check()
+                    continue
+                control.check()
+                if getattr(action, "failure_reason", (None, None))[0] != "tracks_locked":
+                    return f"Beim Lied konnte ich meinen {label} nicht bewegen."
+                if not safe():
+                    return "Ich habe das Lied angehalten. Bitte stell mich sicher auf den Boden."
+                if label == "Gabel":
+                    retry = control.start(lambda: robot.set_lift_height(height, max_speed=2.0))
+                else:
+                    retry = control.start(lambda: robot.set_head_angle(angle))
+                actions.append(retry)
+                if not wait_for_action(robot, retry, timeout=5):
+                    control.check()
+                    return f"Beim Lied konnte ich meinen {label} nicht bewegen."
+                control.check()
+        finally:
+            for action in actions:
+                if action.is_running:
+                    try:
+                        action.abort()
+                    except ValueError:
+                        pass
+    return "Das war Alle meine Entchen!"
 
 
 def dance_and_beatbox(robot, control):

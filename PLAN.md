@@ -16,6 +16,7 @@ SDK 1.4.12 and app 3.6.x are listed in the [SDK version table](https://cozmosdk.
 ## Status and limits
 
 - An earlier version was exercised on hardware for dialogue, short movements, docking, and speech interruption.
+- Dance and beatbox have since been tested successfully with Cozmo.
 - Newer face and camera features, battery warnings, and movement cancellation need further hardware testing. See the README for current limitations.
 - Charger detection, speech activation, and obstacle avoidance are not guaranteed. “Stopp” is a voice feature, not a safety-rated emergency stop.
 - API calls use a separately billed account and an independent session; no chat history is imported from other applications.

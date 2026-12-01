@@ -67,7 +67,9 @@ Während Cozmo spricht oder einen Fahrbefehl ausführt, kannst du „Stopp“ sa
 
 ## Bewegung
 
-„Dreh dich im Kreis“ startet eine volle Drehung. Bei „Tanz und beatboxe“ versucht Cozmo Beatbox, Gabelbewegung und Vierteldrehungen gleichzeitig. Wenn das SDK eine Bewegungsspur sperrt, holt er den Schritt einzeln nach. Dieser Ablauf ist noch nicht mit echter Hardware getestet.
+„Dreh dich im Kreis“ startet eine volle Drehung. Bei „Tanz und beatboxe“ versucht Cozmo Beatbox, Gabelbewegung und Vierteldrehungen gleichzeitig. Wenn das SDK eine Bewegungsspur sperrt, holt er den Schritt einzeln nach. Tanz und Beatbox wurden mit Cozmo erfolgreich getestet.
+
+„Sing ein Kinderlied“ oder „Spiel alle meine Entchen“ spielt die Melodie von „Alle meine Entchen“ mit Cozmos Singstimme ab. Er versucht dabei, Gabel und Kopf auf und ab zu bewegen; falls das SDK eine Bewegungsspur sperrt, folgt die Bewegung nach dem jeweiligen Melodieabschnitt. Das SDK singt dabei keinen Liedtext. Diese Funktion muss noch mit echter Hardware getestet werden.
 
 Setze Cozmo für Fahrbefehle selbst auf einen freien, ebenen Boden mit ausreichend Abstand zu Hindernissen und Kanten. Beispiele: „Hey Cozmo, fahr vor“, „fahr zurück“, „dreh dich nach links“ oder „dreh dich nach rechts“. Er fährt jeweils 5 cm oder dreht sich um 90 Grad; „dreh dich“ bedeutet links. Auf der Ladestation, beim Hochheben und bei erkannter Kante lehnt er diese Bewegung ab. Die Prüfung ersetzt keine Aufsicht und erkennt nicht alle Hindernisse. Bewegungen sind nur im SDK-Modus verfügbar.
 
@@ -81,6 +83,7 @@ Für eine Aufnahme erst nach Enter stattdessen `.venv/bin/python -m cosmobot --k
 - „Lerne mein Gesicht als Alex“ lernt ein einzelnes sichtbares Gesicht unter diesem Namen ein. Alternativ fragt Cozmo bei „Lern mein Gesicht kennen“ nach dem Vornamen. Schau gut beleuchtet und ungefähr auf Kamerahöhe allein vor Cozmo; außerhalb der Ladestation hebt er für die Suche den Kopf. Der Name darf nur ASCII-Buchstaben enthalten. Das SDK speichert die Gesichtsinformation auf dem Roboter. Mit „Wer bin ich?“ fragt man die lokale Erkennung ab; sie kann sich irren. „Vergiss mein Gesicht“ veranlasst das Löschen des aktuell erkannten Gesichts.
 - Vor einer normalen Antwort versucht Cozmo, sich zu einem einzelnen sichtbaren Gesicht zu drehen. Dabei kann der erkannte Name als Kontext an OpenAI gesendet werden. Auf der Ladestation oder bei erkannter Kante dreht er sich nicht. Die Blickausrichtung erfolgt einmal vor der Antwort; sie ist keine fortlaufende Verfolgung.
 - „Freu dich“ und „Sei neugierig“ starten kurze Animationen ohne Fahrbewegung. Bei passenden Gesprächswörtern kann Cozmo auch selbst eine Freude-Animation zeigen.
+- Auf „Erzähl mir einen Witz“ erzählt Cozmo einen KI-generierten Witz und sagt anschließend mit seiner Stimme „Ha, ha, ha!“. Mit „Noch einen“ kann ein weiterer folgen. Wird die Antwort unterbrochen, entfällt das Lachen.
 - Mit „Bring deine Würfel zum Leuchten“ und „Mach deine Würfel aus“ werden verbundene Cubes gesteuert. Sie benötigen funktionierende Batterien; ohne verbundene Cubes meldet Cozmo das.
 
 ## Akku und lokale Notizen

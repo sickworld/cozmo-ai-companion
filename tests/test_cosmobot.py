@@ -428,6 +428,8 @@ class ConversationTests(unittest.TestCase):
                                ("Kannst du mal bitte beatboxen und tanzen?", "dance"),
                                ("könntest du bitte mal tanzen und beatboxen?", "dance"),
                                ("Und tanzen.", "dance"), ("Ja, bitte tanzen.", "dance"),
+                               ("Sing ein Kinderlied", "song"), ("Kannst du mir ein Lied singen?", "song"),
+                               ("Sing mir ein Lied", "song"), ("Spiel alle meine Entchen", "song"),
                                ("Gabel runter", "lift_down"), ("mach die Gabel runter", "lift_down"),
                                ("zur Ladestation", "dock"), ("zum Dock", "dock"), ("ab nach Hause", "dock"),
                                ("verzieh dich", "dock"), ("Verpiss dich!", "dock"), ("hau ab", "dock"),
@@ -436,8 +438,75 @@ class ConversationTests(unittest.TestCase):
         for text in ["fahr nicht vor", "kannst du fahren", "dreh dich nicht nach rechts",
                      "wenn ich es sage, fahr vor", "fahr vor und dann zurück", "fahr 5 Meter vor", "fahr nicht zum Dock",
                      "sag nicht verzieh dich", "verzieh dich nicht", "kannst du mal bitte nicht tanzen",
-                     "kannst du mal bitte erklären, wie man tanzt?", "ja, bitte nicht tanzen", "gabel nicht runter"]:
+                     "kannst du mal bitte erklären, wie man tanzt?", "ja, bitte nicht tanzen", "gabel nicht runter",
+                     "sing kein Kinderlied", "sing nicht"]:
             self.assertIsNone(movement_command(text))
+
+    def test_childrens_song_plays_melody_with_head_and_lift_and_retries_locked_track(self):
+        calls = []
+
+        class Action:
+            is_running = False
+
+            def __init__(self, locked=False):
+                self.has_failed = locked
+                self.failure_reason = ("tracks_locked", "locked") if locked else (None, None)
+
+            def wait_for_completed(self, timeout):
+                pass
+
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+
+            def play_song(self, notes):
+                calls.append(("song", notes))
+                return Action()
+
+            def set_lift_height(self, height, **kwargs):
+                calls.append(("lift", height, kwargs))
+                return Action()
+
+            def set_head_angle(self, angle, **kwargs):
+                calls.append(("head", angle, kwargs))
+                return Action(locked=kwargs.get("in_parallel", False))
+
+        notes = SimpleNamespace(**{name: name for name in ("C2", "D2", "E2", "F2", "G2", "A2")})
+        durations = SimpleNamespace(Quarter="quarter", Half="half", Whole="whole")
+        song = SimpleNamespace(NoteTypes=notes, NoteDurations=durations, SongNote=lambda pitch, duration: (pitch, duration))
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util, song=song), "cozmo.util": util, "cozmo.song": song}):
+            self.assertIn("Entchen", move_robot(Robot(), "song"))
+        self.assertEqual(len([call for call in calls if call[0] == "song"]), 5)
+        self.assertEqual([call[1] for call in calls if call[0] == "lift"], [1.0, 0.0, 1.0, 0.0, 1.0])
+        self.assertEqual([call[1] for call in calls if call[0] == "head" and not call[2].get("in_parallel")], [30, 0, 30, 0, 30])
+
+    def test_childrens_song_stops_without_starting_another_phrase(self):
+        control = MotionControl()
+        calls = []
+
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+
+            def play_song(self, notes):
+                calls.append("song")
+                return SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: control.mark_stopped())
+
+            def set_lift_height(self, height, **kwargs):
+                calls.append("lift")
+                return SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: None)
+
+            def set_head_angle(self, angle, **kwargs):
+                calls.append("head")
+                return SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: None)
+
+        notes = SimpleNamespace(**{name: name for name in ("C2", "D2", "E2", "F2", "G2", "A2")})
+        durations = SimpleNamespace(Quarter=1, Half=2, Whole=4)
+        song = SimpleNamespace(NoteTypes=notes, NoteDurations=durations, SongNote=lambda pitch, duration: (pitch, duration))
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util, song=song), "cozmo.util": util, "cozmo.song": song}):
+            with self.assertRaises(MovementStopped):
+                move_robot(Robot(), "song", control)
+        self.assertEqual(calls, ["song", "lift", "head"])
 
     def test_docking_requires_a_visible_nearby_charger_and_stops_motors(self):
         robot = SimpleNamespace(is_on_charger=False, is_picked_up=False, is_falling=False,
@@ -771,6 +840,36 @@ class ConversationTests(unittest.TestCase):
              patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--roboter", "sdk"]), 0)
         self.assertEqual(spoken, ["Bewegt: forward"])
+
+    def test_joke_laughter_follows_completed_answers_and_not_interrupted_ones(self):
+        calls = []
+
+        class Robot:
+            def capability(self, name):
+                return {}
+
+            def say(self, text):
+                calls.append(("say", text))
+                return text == "Unterbrochener Witz"
+
+            def laugh(self):
+                calls.append(("laugh",))
+                return False
+
+        conversation = SimpleNamespace(reply=lambda text: {
+            "Erzähl mir einen Witz": "Erster Witz",
+            "Noch einen": "Zweiter Witz",
+            "Was ist ein Witz?": "Eine Erklärung",
+            "Erzähl einen Witz": "Unterbrochener Witz",
+        }[text])
+        with patch("builtins.input", side_effect=["Erzähl mir einen Witz", "Noch einen", "Was ist ein Witz?", "Erzähl einen Witz", "/ende"]), \
+             patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
+             patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(Robot())), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk"]), 0)
+        self.assertEqual(calls, [("say", "Erster Witz"), ("laugh",),
+                                 ("say", "Zweiter Witz"), ("laugh",),
+                                 ("say", "Eine Erklärung"), ("say", "Unterbrochener Witz")])
 
     def test_sdk_thinking_face_stops_before_speech(self):
         calls = []

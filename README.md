@@ -73,6 +73,7 @@ These commands are deliberately specific. Other wording is handled as conversati
 | `dreh dich nach links`, `dreh dich nach rechts` | Turn approximately 90 degrees. |
 | `dreh dich im Kreis` | Turn once in place, up to 360 degrees. |
 | `tanz`, `tanz und beatboxe` | Try beatbox phrases, lift movements, and quarter-turns in parallel; retry locked SDK tracks sequentially. |
+| `sing ein Kinderlied`, `spiel alle meine Entchen` | Play the melody of “Alle meine Entchen” with Cozmo's singing voice while moving its lift and head; retry locked tracks between phrases. The SDK does not sing lyrics. Hardware testing is still needed. |
 | `Gabel runter` | Lower Cozmo's lift when he is not carrying a cube. |
 | `fahr zur Station`, `fahr zum Dock`, `geh nach Hause` | Search for the charger, align, and attempt to back onto it. `verzieh dich` and `verpiss dich` are also recognized. |
 | `was siehst du?` | Capture one camera image and send it to OpenAI for a description. |
@@ -83,7 +84,9 @@ These commands are deliberately specific. Other wording is handled as conversati
 | `merk dir, ich mag Kaffee` | Save an explicit local note. Use `was hast du dir gemerkt?` to read notes and `vergiss alles, was du dir gemerkt hast` to clear them. |
 | `bring deine Würfel zum Leuchten`, `mach deine Würfel aus` | Control connected cubes. Working cube batteries are required. |
 
-Before a normal answer, Cozmo attempts to orient toward one visible face. This is a one-time orientation, not continuous tracking; it does not turn while on the charger or when picked up, falling, or detecting a cliff. Off the charger, it raises its head while listening. The charger search turns in steps up to one full circle; the station must be visible to its camera and within 50 cm. The new dance and beatbox combination is experimental and still needs hardware testing. Use a clear, level surface, stay nearby, and keep the charger connected to power.
+Before a normal answer, Cozmo attempts to orient toward one visible face. This is a one-time orientation, not continuous tracking; it does not turn while on the charger or when picked up, falling, or detecting a cliff. Off the charger, it raises its head while listening. The charger search turns in steps up to one full circle; the station must be visible to its camera and within 50 cm. Dance and beatbox have been tested successfully with Cozmo. Use a clear, level surface, stay nearby, and keep the charger connected to power.
+
+After a request such as `Erzähl mir einen Witz`, Cozmo says “Ha, ha, ha!” in its voice after the AI-generated joke. `Noch einen` asks for another; laughter is skipped if the answer is interrupted.
 
 The bot checks battery voltage approximately once per minute while waiting and warns once below 3.5 V when not on the charger. This voltage threshold is not a calibrated battery percentage.
 
