@@ -61,6 +61,10 @@ class MovementStopped(Exception):
     pass
 
 
+class SDKDisconnected(Exception):
+    pass
+
+
 class MotionControl:
     def __init__(self):
         self.lock = threading.Lock()
@@ -204,7 +208,7 @@ def move_robot(robot, direction, control=None):
     control.check()
     if direction == "dock":
         return dock_robot(robot, control)
-    if direction not in {"forward", "backward", "left", "right", "spin", "dance"}:
+    if direction not in {"forward", "backward", "left", "right", "spin", "dance", "lift_down"}:
         raise ValueError("Unbekannte Bewegungsrichtung")
     if robot.is_on_charger:
         return "Bitte setz mich zuerst neben meine Ladestation auf den Boden."
@@ -214,6 +218,13 @@ def move_robot(robot, direction, control=None):
         return "Hier erkenne ich eine Kante. Bitte setz mich an einen sicheren Platz."
     if direction == "dance":
         return dance_and_beatbox(robot, control)
+    if direction == "lift_down":
+        if getattr(robot, "is_carrying_block", False):
+            return "Bitte nimm mir zuerst den Würfel ab."
+        action = control.start(lambda: robot.set_lift_height(0.0, max_speed=2.0))
+        succeeded = wait_for_action(robot, action, timeout=5)
+        control.check()
+        return "Meine Gabel ist unten." if succeeded else "Meine Gabel konnte ich nicht absenken."
     from cozmo.util import degrees, distance_mm, speed_mmps
     if direction in {"forward", "backward"}:
         distance = 50 if direction == "forward" else -50
@@ -231,47 +242,73 @@ def move_robot(robot, direction, control=None):
 
 
 def dance_and_beatbox(robot, control):
-    """Use Cozmo's dance animation and robotic voice concurrently, without driving."""
-    from cozmo.anim import Triggers
+    """Try speech, lift, and turns together; retry locked motion tracks in order."""
+    from cozmo.util import degrees
     if getattr(robot, "is_carrying_block", False):
         return "Bitte nimm mir zuerst den Würfel ab."
-    actions = []
-    try:
-        dance = control.start(lambda: robot.play_anim_trigger(
-            Triggers.DanceMambo, in_parallel=True, ignore_body_track=True,
-            ignore_head_track=False, ignore_lift_track=True,
-        ))
-        actions.append(dance)
-        beat = control.start(lambda: robot.say_text(
-            "Bumm, ts, bumm, ts. Bumm bumm, ts, bumm, ts.",
-            use_cozmo_voice=True, in_parallel=True,
-        ))
-        actions.append(beat)
-        deadline = time.monotonic() + 20
-        for index in range(24):
+    def safe():
+        control.check()
+        return not (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected)
+
+    def completed(action, label, timeout):
+        if wait_for_action(robot, action, timeout=timeout):
             control.check()
-            if dance.is_completed or beat.has_failed or time.monotonic() >= deadline:
-                break
-            height = 1.0 if index % 2 == 0 else 0.1
-            lift = control.start(lambda: robot.set_lift_height(height, in_parallel=True, max_speed=2.0))
+            return True
+        control.check()
+        if not getattr(getattr(robot, "conn", None), "is_connected", True):
+            raise SDKDisconnected("Die Verbindung zur Cozmo-App wurde getrennt. Bitte iPad und USB prüfen.")
+        code, reason = getattr(action, "failure_reason", (None, None))
+        print(f"Tanz: {label} fehlgeschlagen ({code or 'unbekannt'}: {reason or 'kein Grund vom SDK'}).",
+              file=sys.stderr, flush=True)
+        return False
+
+    for index in range(4):
+        if not safe():
+            return "Ich habe meinen Tanz angehalten. Bitte stell mich sicher auf den Boden."
+        print(f"Tanz: {index + 1}/4 – Beatbox, Gabel und Drehung …", file=sys.stderr, flush=True)
+        # Avoid sibilant beat syllables that may resemble the stop word to the microphone.
+        actions = []
+        try:
+            beat = control.start(lambda: robot.say_text("Bumm, bumm, ka, ka!", use_cozmo_voice=True))
+            actions.append(beat)
+            if not safe():
+                return "Ich habe meinen Tanz angehalten. Bitte stell mich sicher auf den Boden."
+            height = 1.0 if index % 2 == 0 else 0.0
+            lift = control.start(lambda: robot.set_lift_height(height, max_speed=2.0, in_parallel=True))
             actions.append(lift)
-            if not wait_for_action(robot, lift, timeout=5):
-                control.check()
-                return "Meine Gabel konnte ich beim Tanzen nicht bewegen."
-            control.check()
-        for action in (beat, dance):
-            if not wait_for_action(robot, action, timeout=30):
-                control.check()
-                return "Mein Tanz hat leider nicht ganz geklappt."
-            control.check()
-        return "Das hat Spaß gemacht!"
-    finally:
-        for action in actions:
-            if action.is_running:
-                try:
-                    action.abort()
-                except ValueError:
-                    pass
+            if not safe():
+                return "Ich habe meinen Tanz angehalten. Bitte stell mich sicher auf den Boden."
+            turn = control.start(lambda: robot.turn_in_place(degrees(90), speed=degrees(45), in_parallel=True))
+            actions.append(turn)
+            if not completed(beat, "Beatbox", 15):
+                return "Meine Beatbox hat leider nicht geklappt."
+            retries = []
+            for action, label, timeout in ((lift, "Gabel", 5), (turn, "Drehung", 8)):
+                if not completed(action, label, timeout):
+                    if getattr(action, "failure_reason", (None, None))[0] != "tracks_locked":
+                        return f"Bei {label} hat mein Tanz leider nicht geklappt."
+                    retries.append(label)
+            for label in retries:
+                if not safe():
+                    return "Ich habe meinen Tanz angehalten. Bitte stell mich sicher auf den Boden."
+                print(f"Tanz: Spur belegt; {label} folgt einzeln.", file=sys.stderr, flush=True)
+                if label == "Gabel":
+                    action = control.start(lambda: robot.set_lift_height(height, max_speed=2.0))
+                    timeout = 5
+                else:
+                    action = control.start(lambda: robot.turn_in_place(degrees(90), speed=degrees(45)))
+                    timeout = 8
+                actions.append(action)
+                if not completed(action, label, timeout):
+                    return f"Bei {label} hat mein Tanz leider nicht geklappt."
+        finally:
+            for action in actions:
+                if action.is_running:
+                    try:
+                        action.abort()
+                    except ValueError:
+                        pass
+    return "Das hat Spaß gemacht!"
 
 
 def robot_capability(robot, name, value=None):
@@ -511,6 +548,8 @@ def serve(robot):
             finally:
                 with speech_lock:
                     speech_state.update(active=False, action=None)
+        except SDKDisconnected as exc:
+            send({"ok": False, "error": str(exc)})
         except Exception as exc:
             send({"ok": False, "error": "SDK-Befehl fehlgeschlagen: " + type(exc).__name__})
 

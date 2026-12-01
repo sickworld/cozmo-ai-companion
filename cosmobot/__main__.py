@@ -90,6 +90,7 @@ def main(argv=None):
                             print(f"Du: {text}", flush=True)
                         else:
                             followup = False
+                            print("Keine Sprache erkannt. Ich warte wieder auf 'Hallo Cozmo'.", flush=True)
                     elif listener:
                         with listen_for_wake(listener, robot, args.dauer) as recording:
                             text = strip_wake(transcribe_recording(conversation.client, recording))

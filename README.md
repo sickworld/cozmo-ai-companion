@@ -72,12 +72,13 @@ These commands are deliberately specific. Other wording is handled as conversati
 | `fahr vor`, `fahr zurück` | Drive approximately 5 cm in the chosen direction. |
 | `dreh dich nach links`, `dreh dich nach rechts` | Turn approximately 90 degrees. |
 | `dreh dich im Kreis` | Turn once in place, up to 360 degrees. |
-| `tanz`, `tanz und beatboxe` | Run an SDK dance and rhythmic voice phrase while repeatedly raising and lowering the lift; the animation's wheel track is disabled. |
+| `tanz`, `tanz und beatboxe` | Try beatbox phrases, lift movements, and quarter-turns in parallel; retry locked SDK tracks sequentially. |
+| `Gabel runter` | Lower Cozmo's lift when he is not carrying a cube. |
 | `fahr zur Station`, `fahr zum Dock`, `geh nach Hause` | Search for the charger, align, and attempt to back onto it. `verzieh dich` and `verpiss dich` are also recognized. |
 | `was siehst du?` | Capture one camera image and send it to OpenAI for a description. |
 | `wie viel Akku hast du?` | Report the voltage provided by the SDK, not a calculated percentage. |
 | `lern mein Gesicht kennen` | Ask for a first name and enroll the single visible face through the SDK. `lerne mein Gesicht als Alex` is also supported. |
-| `wer bin ich?`, `vergiss mein Gesicht` | Ask for the locally recognized name or request deletion of the currently recognized face. |
+| `wer bin ich?`, `Gesicht scannen`, `vergiss mein Gesicht` | Ask for the locally recognized name or request deletion of the currently recognized face. Scanning does not enroll a new face. |
 | `schau mich an`, `freu dich`, `sei neugierig` | Look towards a visible face or play a short expression. |
 | `merk dir, ich mag Kaffee` | Save an explicit local note. Use `was hast du dir gemerkt?` to read notes and `vergiss alles, was du dir gemerkt hast` to clear them. |
 | `bring deine Würfel zum Leuchten`, `mach deine Würfel aus` | Control connected cubes. Working cube batteries are required. |

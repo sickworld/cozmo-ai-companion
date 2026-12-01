@@ -2,12 +2,13 @@
 
 import re
 
-_PREFIX = r"(?:(?:bitte|cozmo|cosmo)\s+)*(?:(?:kannst|könntest)\s+du\s+)?"
+_PREFIX = r"(?:(?:ja|genau|und),?\s+)?(?:(?:bitte|cozmo|cosmo)\s+)*(?:(?:kannst|könntest)\s+du\s+)?(?:(?:mal|bitte)\s+)*"
 _SUFFIX = r"(?:\s+(?:bitte|mal))?[.!?]*"
 _DRIVE = re.compile(_PREFIX + r"(?:fahr|fahre|fahrt|fährt|fährst)(?:\s+(?:mal|bitte))?(?:\s+ein\s+(?:kleines\s+)?stück)?\s+(vor|vorwärts|nach\s+vorne|zurück|rückwärts|nach\s+hinten)" + _SUFFIX, re.IGNORECASE)
 _TURN = re.compile(_PREFIX + r"(?:dreh|drehe|drehst)(?:\s+dich)?(?:\s+(?:mal|bitte))?(?:\s+(?:nach\s+)?(links|rechts))?" + _SUFFIX, re.IGNORECASE)
 _SPIN = re.compile(_PREFIX + r"(?:dreh|drehe|drehst)(?:\s+dich)?(?:\s+(?:mal|bitte))?\s+(?:(?:einmal|ganz)\s+)?im\s+kreis" + _SUFFIX, re.IGNORECASE)
 _DANCE = re.compile(_PREFIX + r"(?:(?:tanz|tanze|tanzen)(?:\s+und\s+(?:beatbox|beatboxe|beatboxen))?|(?:beatbox|beatboxe|beatboxen)\s+und\s+(?:tanz|tanze|tanzen))" + _SUFFIX, re.IGNORECASE)
+_LIFT_DOWN = re.compile(_PREFIX + r"(?:(?:gabel|arm)\s+(?:runter|nach\s+unten)|(?:senk|senke)\s+(?:die\s+|deine\s+)?(?:gabel|arm)(?:\s+(?:runter|nach\s+unten))?|(?:mach|mache)\s+(?:die\s+|deine\s+)?(?:gabel|arm)\s+(?:runter|nach\s+unten))" + _SUFFIX, re.IGNORECASE)
 _DOCK = re.compile(
     _PREFIX + r"(?:(?:fahr|fahre|fahrt|fährt|fährst|geh|gehe|gehst)(?:\s+(?:mal|bitte))?\s+"
     r"(?:(?:zurück\s+)?(?:(?:zum|zum\s+lade|zur|zu\s+deiner|auf\s+die|auf\s+deine)\s+"
@@ -31,6 +32,8 @@ def movement_command(text):
         return "spin"
     if _DANCE.fullmatch(text):
         return "dance"
+    if _LIFT_DOWN.fullmatch(text):
+        return "lift_down"
     match = _DRIVE.fullmatch(text)
     if match:
         return "backward" if match.group(1).lower() in {"zurück", "rückwärts", "nach hinten"} else "forward"

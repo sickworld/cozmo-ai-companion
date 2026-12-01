@@ -19,7 +19,7 @@ def capability_command(text):
         return ("battery", None)
     if re.fullmatch(r"(?:was siehst du(?: gerade)?|was kannst du sehen|was ist vor dir|schau(?:e)? (?:dich um|mal) und (?:sag|sage) (?:mir )?was du siehst)", text):
         return ("vision", None)
-    if re.fullmatch(r"(?:wer bin ich|erkennst du mich|kennst du mein gesicht)", text):
+    if re.fullmatch(r"(?:wer bin ich|erkennst du mich|kennst du mein gesicht|(?:mein )?gesicht scannen|scan(?:n(?:e)?)? (?:mein|das) gesicht)", text):
         return ("identify", None)
     if re.fullmatch(r"(?:vergiss|lösche) mein gesicht", text):
         return ("forget_face", None)
