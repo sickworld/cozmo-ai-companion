@@ -70,7 +70,7 @@ class SDKRobot:
         return self.say(text, interruptible=False)
 
     def move(self, direction):
-        timeout = 120 if direction == "dock" else (60 if direction == "dance" else 30)
+        timeout = 120 if direction in {"dock", "dance"} else 30
         response = self.command({"type": "move", "direction": direction}, timeout=timeout, interruptible=True)
         self.last_move_interrupted = bool(response.get("interrupted"))
         return response["message"]

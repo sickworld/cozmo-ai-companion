@@ -19,7 +19,7 @@ from cosmobot.diagnostic import create_tone
 from cosmobot.memory import Memory
 from cosmobot.movement import movement_command
 from cosmobot.robot import CozmoRobot, pad_audio, prioritize_audio, raise_pitch, speech_text
-from cosmobot.sdk_worker import MotionControl, MovementStopped, dock_robot, find_charger, move_robot, robot_capability, serve, split_text
+from cosmobot.sdk_worker import MotionControl, MovementStopped, SDKDisconnected, dock_robot, find_charger, move_robot, robot_capability, serve, split_text
 from cosmobot.voice import NoSpeechDetected, record_wav
 from cosmobot.wakeword import IdleTick, WAKE, WakeListener, strip_wake
 from cosmobot.__main__ import main
@@ -40,6 +40,9 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(capability_command("Was siehst du gerade?"), ("vision", None))
         self.assertEqual(capability_command("Wie viel Akku hast du?"), ("battery", None))
         self.assertEqual(capability_command("Lerne mein Gesicht als Alex"), ("enroll", "Alex"))
+        self.assertEqual(capability_command("Gesicht scannen."), ("identify", None))
+        self.assertEqual(capability_command("Scanne mein Gesicht"), ("identify", None))
+        self.assertEqual(capability_command("Scan mein Gesicht."), ("identify", None))
         self.assertEqual(enrollment_name_reply("Gesicht als Alex."), "Alex")
         self.assertEqual(enrollment_name_reply("Alex."), "Alex")
         self.assertIsNone(enrollment_name_reply("Ja."))
@@ -422,13 +425,18 @@ class ConversationTests(unittest.TestCase):
                                ("Dreh dich nach rechts", "right"), ("bitte dreh dich", "left"),
                                ("fahr zum Dock", "dock"), ("fahr zur Station", "dock"), ("Fahrt zur Station.", "dock"), ("fahr zur Ladestation", "dock"), ("fahr nach Hause", "dock"),
                                ("dreh dich einmal im Kreis", "spin"), ("tanz und beatboxe", "dance"), ("beatboxen und tanzen", "dance"),
+                               ("Kannst du mal bitte beatboxen und tanzen?", "dance"),
+                               ("könntest du bitte mal tanzen und beatboxen?", "dance"),
+                               ("Und tanzen.", "dance"), ("Ja, bitte tanzen.", "dance"),
+                               ("Gabel runter", "lift_down"), ("mach die Gabel runter", "lift_down"),
                                ("zur Ladestation", "dock"), ("zum Dock", "dock"), ("ab nach Hause", "dock"),
                                ("verzieh dich", "dock"), ("Verpiss dich!", "dock"), ("hau ab", "dock"),
                                ("lass mich in Ruhe", "dock"), ("geh schlafen", "dock"), ("geh auf die Ladestation", "dock")]:
             self.assertEqual(movement_command(text), expected)
         for text in ["fahr nicht vor", "kannst du fahren", "dreh dich nicht nach rechts",
                      "wenn ich es sage, fahr vor", "fahr vor und dann zurück", "fahr 5 Meter vor", "fahr nicht zum Dock",
-                     "sag nicht verzieh dich", "verzieh dich nicht"]:
+                     "sag nicht verzieh dich", "verzieh dich nicht", "kannst du mal bitte nicht tanzen",
+                     "kannst du mal bitte erklären, wie man tanzt?", "ja, bitte nicht tanzen", "gabel nicht runter"]:
             self.assertIsNone(movement_command(text))
 
     def test_docking_requires_a_visible_nearby_charger_and_stops_motors(self):
@@ -602,30 +610,18 @@ class ConversationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             move_robot(robot, "unlimited")
 
-    def test_dance_plays_robot_voice_and_animation_without_wheel_track(self):
+    def test_dance_starts_beat_lift_and_turn_together(self):
         calls = []
 
         class Action:
             has_failed = False
             is_running = False
-            is_completed = False
 
             def wait_for_completed(self, timeout):
-                pass
+                calls.append(("wait",))
 
         class Robot:
-            is_on_charger = False
-            is_picked_up = False
-            is_falling = False
-            is_cliff_detected = False
-
-            def __init__(self):
-                self.dance_action = Action()
-                self.lift_calls = 0
-
-            def play_anim_trigger(self, trigger, **kwargs):
-                calls.append(("dance", trigger, kwargs))
-                return self.dance_action
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
 
             def say_text(self, text, **kwargs):
                 calls.append(("beat", text, kwargs))
@@ -633,21 +629,127 @@ class ConversationTests(unittest.TestCase):
 
             def set_lift_height(self, height, **kwargs):
                 calls.append(("lift", height, kwargs))
-                self.lift_calls += 1
-                if self.lift_calls == 4:
-                    self.dance_action.is_completed = True
                 return Action()
 
-        module = SimpleNamespace(Triggers=SimpleNamespace(DanceMambo="mambo"))
-        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(anim=module), "cozmo.anim": module}):
+            def turn_in_place(self, angle, speed, **kwargs):
+                calls.append(("turn", angle, speed, kwargs))
+                return Action()
+
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
             self.assertIn("Spaß", move_robot(Robot(), "dance"))
-        self.assertEqual([item[0] for item in calls[:2]], ["dance", "beat"])
-        self.assertTrue(calls[0][2]["ignore_body_track"])
-        self.assertTrue(calls[0][2]["ignore_lift_track"])
-        self.assertTrue(calls[0][2]["in_parallel"])
-        self.assertTrue(calls[1][2]["use_cozmo_voice"])
-        self.assertTrue(calls[1][2]["in_parallel"])
-        self.assertEqual([item[1] for item in calls[2:]], [1.0, 0.1, 1.0, 0.1])
+        actions = [call for call in calls if call[0] != "wait"]
+        self.assertEqual([call[0] for call in actions], ["beat", "lift", "turn"] * 4)
+        self.assertEqual([call[0] for call in calls[:4]], ["beat", "lift", "turn", "wait"])
+        self.assertTrue(all(call[2]["in_parallel"] for call in actions if call[0] == "lift"))
+        self.assertTrue(all(call[3]["in_parallel"] for call in actions if call[0] == "turn"))
+        self.assertEqual([call[1] for call in actions if call[0] == "lift"], [1.0, 0.0, 1.0, 0.0])
+        self.assertEqual([call[1] for call in actions if call[0] == "turn"], [90] * 4)
+
+    def test_dance_stops_if_cliff_is_detected_mid_routine(self):
+        calls = []
+
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+
+            def say_text(self, text, **kwargs):
+                calls.append("beat")
+                self.is_cliff_detected = True
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: None)
+
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
+            self.assertIn("angehalten", move_robot(Robot(), "dance"))
+        self.assertEqual(calls, ["beat"])
+
+    def test_dance_reports_connection_loss_instead_of_beatbox_failure(self):
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+            conn = SimpleNamespace(is_connected=False)
+
+            def say_text(self, text, **kwargs):
+                return SimpleNamespace(has_failed=True, is_running=False, wait_for_completed=lambda timeout: None)
+
+            def set_lift_height(self, height, **kwargs):
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: None)
+
+            def turn_in_place(self, angle, speed, **kwargs):
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: None)
+
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
+            with self.assertRaises(SDKDisconnected):
+                move_robot(Robot(), "dance")
+
+    def test_dance_retries_lift_after_beat_when_track_is_locked(self):
+        calls = []
+
+        class Action:
+            is_running = False
+
+            def __init__(self, label, locked=False):
+                self.label = label
+                self.has_failed = locked
+                self.failure_reason = ("tracks_locked", "locked") if locked else (None, None)
+
+            def wait_for_completed(self, timeout):
+                calls.append(("wait", self.label))
+
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+
+            def say_text(self, text, **kwargs):
+                return Action("beat")
+
+            def set_lift_height(self, height, **kwargs):
+                calls.append(("lift", kwargs.get("in_parallel", False)))
+                return Action("lift", kwargs.get("in_parallel", False))
+
+            def turn_in_place(self, angle, speed, **kwargs):
+                return Action("turn")
+
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
+            self.assertIn("Spaß", move_robot(Robot(), "dance"))
+        self.assertLess(calls.index(("wait", "beat")), calls.index(("lift", False)))
+        self.assertEqual(sum(call == ("lift", False) for call in calls), 4)
+
+    def test_lower_lift_uses_bottom_height_and_refuses_a_carried_cube(self):
+        calls = []
+        robot = SimpleNamespace(is_on_charger=False, is_picked_up=False, is_falling=False,
+                                is_cliff_detected=False, is_carrying_block=False,
+                                set_lift_height=lambda height, **kwargs: (
+                                    calls.append(height) or SimpleNamespace(
+                                        has_failed=False, wait_for_completed=lambda timeout: None)))
+        self.assertIn("unten", move_robot(robot, "lift_down"))
+        robot.is_carrying_block = True
+        self.assertIn("Würfel", move_robot(robot, "lift_down"))
+        self.assertEqual(calls, [0.0])
+
+    def test_dance_starts_no_further_action_after_stop(self):
+        control = MotionControl()
+        calls = []
+
+        class Robot:
+            is_on_charger = is_picked_up = is_falling = is_cliff_detected = False
+
+            def say_text(self, text, **kwargs):
+                calls.append("beat")
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: control.mark_stopped())
+
+            def set_lift_height(self, height, **kwargs):
+                calls.append("lift")
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: None)
+
+            def turn_in_place(self, angle, speed, **kwargs):
+                calls.append("turn")
+                return SimpleNamespace(has_failed=False, is_running=False, wait_for_completed=lambda timeout: None)
+
+        util = SimpleNamespace(degrees=lambda value: value)
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
+            with self.assertRaises(MovementStopped):
+                move_robot(Robot(), "dance", control)
+        self.assertEqual(calls, ["beat", "lift", "turn"])
 
     def test_spin_is_one_full_turn(self):
         calls = []
@@ -839,6 +941,19 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(len(responses.calls), 2)
         self.assertEqual(responses.calls[-1]["input"][-1]["content"], "Mir geht es auch gut")
         self.assertEqual(transcribe.call_count, 2)
+
+    def test_empty_followup_reports_return_to_wake_listening(self):
+        responses = Responses()
+        conversation = OpenAIConversation(SimpleNamespace(responses=responses))
+        listener = SimpleNamespace(listen=lambda seconds, on_wake=None, idle_seconds=None: io.BytesIO(b"audio"))
+        with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
+             patch("cosmobot.__main__.WakeListener", return_value=listener), \
+             patch("cosmobot.__main__.transcribe_recording", side_effect=["Hallo Cozmo, wie geht es dir?", KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.transcribe", return_value=""), \
+             patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(["--ki", "openai", "--eingabe", "aktivierung"]), 0)
+        self.assertIn("Keine Sprache erkannt. Ich warte wieder auf 'Hallo Cozmo'.", out.getvalue())
+        self.assertEqual(len(responses.calls), 1)
 
     def test_keyword_by_itself_opens_the_followup_window_for_a_command(self):
         responses = Responses()

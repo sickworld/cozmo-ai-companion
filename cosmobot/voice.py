@@ -78,6 +78,8 @@ def transcribe(client, seconds, announce=True, wait_seconds=None):
         print(f"Ich höre zu (höchstens {seconds} Sekunden) …")
     on_ready = (lambda: print("Ich höre jetzt zu …", flush=True)) if wait_seconds is not None else None
     with record_wav(seconds, sounddevice, wait_seconds=wait_seconds, on_ready=on_ready) as recording:
+        if wait_seconds is not None:
+            print("Aufnahme beendet. Sprache wird erkannt …", flush=True)
         return transcribe_recording(client, recording)
 
 

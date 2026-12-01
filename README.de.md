@@ -67,7 +67,7 @@ Während Cozmo spricht oder einen Fahrbefehl ausführt, kannst du „Stopp“ sa
 
 ## Bewegung
 
-„Dreh dich im Kreis“ startet eine volle Drehung. „Tanz und beatboxe“ kombiniert eine SDK-Tanzanimation mit einer rhythmischen Sprachphrase und bewegt die Gabel wiederholt auf und ab; die Fahrspur der Animation bleibt ausgeschaltet. Diese Kombination ist noch nicht mit echter Hardware getestet.
+„Dreh dich im Kreis“ startet eine volle Drehung. Bei „Tanz und beatboxe“ versucht Cozmo Beatbox, Gabelbewegung und Vierteldrehungen gleichzeitig. Wenn das SDK eine Bewegungsspur sperrt, holt er den Schritt einzeln nach. Dieser Ablauf ist noch nicht mit echter Hardware getestet.
 
 Setze Cozmo für Fahrbefehle selbst auf einen freien, ebenen Boden mit ausreichend Abstand zu Hindernissen und Kanten. Beispiele: „Hey Cozmo, fahr vor“, „fahr zurück“, „dreh dich nach links“ oder „dreh dich nach rechts“. Er fährt jeweils 5 cm oder dreht sich um 90 Grad; „dreh dich“ bedeutet links. Auf der Ladestation, beim Hochheben und bei erkannter Kante lehnt er diese Bewegung ab. Die Prüfung ersetzt keine Aufsicht und erkennt nicht alle Hindernisse. Bewegungen sind nur im SDK-Modus verfügbar.
 
