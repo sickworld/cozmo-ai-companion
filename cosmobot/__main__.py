@@ -181,6 +181,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
                 print(f"Leerlauf: Geplant: {label} nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache; Zustand wird vorher geprüft.", flush=True)
             else:
                 print(f"Leerlauf: Warte auf 'Hallo Cozmo'; nächste Aktion nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache.", flush=True)
+        elif hasattr(robot, "idle_step"):
+            print("Leerlauf: Eigenständige Aktionen sind aus; sag 'Hey Cozmo, sei wieder lebendig'.", flush=True)
         recording = listener.listen(seconds, **options)
         print("Aktivierung: Aufnahme beendet; Zuhör-Anzeige wird geschlossen …", flush=True)
         return recording
@@ -236,6 +238,7 @@ def main(argv=None):
             pending_enrollment_until = 0
             previous_joke = False
             exploring = bool(listener and hasattr(robot, "explore_step"))
+            exploration_requested = exploring
             idle_enabled = bool(listener and hasattr(robot, "idle_step"))
             previous_idle = None
             idle_intervals = 0
@@ -374,6 +377,7 @@ def main(argv=None):
                     elif capability == "explore_on":
                         if listener and hasattr(robot, "explore_step"):
                             exploring = True
+                            exploration_requested = True
                             answer = "Ich erkunde ein bisschen. Sag Stopp, wenn ich aufhören soll."
                         else:
                             answer = "Zum Erkunden brauche ich den SDK-Modus mit Aktivierungswort und Mikrofon."
@@ -383,6 +387,7 @@ def main(argv=None):
                             idle_enabled = False
                             answer = "Ich bleibe ruhig."
                         else:
+                            exploration_requested = False
                             answer = "Ich höre mit dem Erkunden auf."
                     elif capability == "idle_off":
                         idle_enabled = False
@@ -391,6 +396,9 @@ def main(argv=None):
                     elif capability == "idle_on":
                         if listener and hasattr(robot, "idle_step"):
                             idle_enabled = True
+                            exploring = exploration_requested
+                            if exploring:
+                                print("Erkunden: Automatische kurze Fahrten und Drehungen wieder aktiv.", flush=True)
                             answer = "Na klar, ich bin wieder lebendig!"
                         else:
                             answer = "Dafür brauche ich den SDK-Modus mit Aktivierungswort."
@@ -590,16 +598,21 @@ def main(argv=None):
                     print("Hochheben erkannt: Cozmo schimpft …", flush=True)
                     result = robot.pickup_reaction()
                     if result.get("interrupted"):
-                        if result.get("interrupt_reason") == "wake":
+                        reason = result.get("interrupt_reason")
+                        if reason == "wake":
                             search_interruption = acknowledge_interrupted_action(robot)
                             followup = search_interruption is None
                             if search_interruption and search_interruption != "pickup":
                                 exploring = False
                                 idle_enabled = False
-                        else:
+                        elif reason in {"stop", "monitor_error"}:
                             exploring = False
                             idle_enabled = False
                             followup = False
+                            print("Hochheben: Eigenständige Aktionen sind ausgeschaltet.", flush=True)
+                        else:
+                            followup = False
+                            print("Hochheben: Unterbrochen; eigenständige Aktionen bleiben aktiv.", flush=True)
                     detail = result.get("message") or ("Reaktion unterbrochen." if result.get("interrupted") else "Reaktion abgeschlossen.")
                     print("Hochheben: " + detail, flush=True)
                 except ExplorationStopped:

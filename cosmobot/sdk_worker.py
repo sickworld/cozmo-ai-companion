@@ -1194,7 +1194,8 @@ def serve(robot):
     requests = queue.Queue()
     speech_lock = threading.Lock()
     speech_state = {"active": False, "action": None, "interrupted": False, "motion": None,
-                    "pending_explore": None, "pickup_interrupted": False}
+                    "pending_explore": None, "pending_idle_kind": None,
+                    "pickup_interrupted": False, "idle_kind": None}
     pickup_monitor = PickupMonitor()
     person_monitor = PersonMonitor()
     face_warning = False
@@ -1217,6 +1218,11 @@ def serve(robot):
                 if not newly_picked:
                     continue
                 with speech_lock:
+                    if ((speech_state["active"] and speech_state["idle_kind"] == "pickup") or
+                            (not speech_state["active"] and speech_state["pending_idle_kind"] == "pickup")):
+                        # The pickup reaction uses face and voice only; repeated sensor changes
+                        # while it is being held must not cancel the reaction itself.
+                        continue
                     motion = speech_state["motion"] if speech_state["active"] else speech_state["pending_explore"]
                     if motion is not None:
                         speech_state["pickup_interrupted"] = True
@@ -1244,6 +1250,7 @@ def serve(robot):
                 if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"}:
                     with speech_lock:
                         speech_state["pending_explore"] = MotionControl()
+                        speech_state["pending_idle_kind"] = request.get("kind") if request.get("type") == "idle" else None
                 requests.put(line)
                 continue
             with speech_lock:
@@ -1304,9 +1311,11 @@ def serve(robot):
                     motion = speech_state["pending_explore"] if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"} else MotionControl()
                     if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"}:
                         speech_state["pending_explore"] = None
+                        speech_state["pending_idle_kind"] = None
                     was_pending_pickup = speech_state["pickup_interrupted"] and motion.stopped.is_set()
                     speech_state.update(active=True, action=None, interrupted=False, motion=motion,
-                                        pickup_interrupted=was_pending_pickup)
+                                        pickup_interrupted=was_pending_pickup,
+                                        idle_kind=request.get("kind") if request.get("type") == "idle" else None)
                 try:
                     try:
                         if request.get("type") == "explore":
@@ -1346,7 +1355,7 @@ def serve(robot):
                     send({"ok": True, **result, "message": message, "interrupted": was_interrupted})
                 finally:
                     with speech_lock:
-                        speech_state.update(active=False, motion=None, pickup_interrupted=False)
+                        speech_state.update(active=False, motion=None, pickup_interrupted=False, idle_kind=None)
                 continue
             if request.get("type") == "capability":
                 response = robot_capability(robot, request.get("name"), request.get("value"))

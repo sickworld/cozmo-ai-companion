@@ -64,10 +64,11 @@ class TimestampStream:
     def write(self, text):
         with self._lock:
             for part in text.splitlines(keepends=True):
+                prefix = ""
                 if self._line_start and part.strip() and not _TIMESTAMP.match(part):
                     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
-                    self.stream.write(stamp + " ")
-                self.stream.write(part)
+                    prefix = stamp + " "
+                self.stream.write(prefix + part)
                 self._line_start = part.endswith(("\n", "\r"))
         return len(text)
 

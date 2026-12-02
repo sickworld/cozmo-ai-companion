@@ -57,13 +57,13 @@ class SDKRobot:
         if self.interrupt_listener and interruptible:
             def watch():
                 try:
+                    def interrupt(reason):
+                        interrupt_reason.append(reason)
+                        self.send({"type": "interrupt"})
                     if exploration:
-                        def interrupt(reason):
-                            interrupt_reason.append(reason)
-                            self.send({"type": "interrupt"})
                         self.interrupt_listener.listen_for_exploration_interrupt(stop_event, interrupt)
                     else:
-                        self.interrupt_listener.listen_for_stop(stop_event, lambda: self.send({"type": "interrupt"}))
+                        self.interrupt_listener.listen_for_stop(stop_event, lambda: interrupt("stop"))
                 except Exception as exc:
                     print(f"Sprachunterbrechung nicht verfügbar: {type(exc).__name__}.", file=sys.stderr, flush=True)
                     if exploration:
@@ -75,10 +75,18 @@ class SDKRobot:
             response = self.receive(timeout=timeout)
             if not response.get("ok"):
                 raise RuntimeError(response.get("error", "Der SDK-Befehl ist fehlgeschlagen."))
-            if response.get("interrupted"):
-                print("Unterbrochen.", flush=True)
+            robot_reason = response.get("interrupt_reason")
             if interrupt_reason:
                 response["interrupt_reason"] = interrupt_reason[0]
+            if response.get("interrupted"):
+                reasons = {"pickup": "Hochheben", "wake": "Aktivierungswort", "stop": "Stopp",
+                           "monitor_error": "Mikrofonüberwachung nicht verfügbar"}
+                reason = response.get("interrupt_reason")
+                detail = reasons.get(reason, "Grund nicht gemeldet")
+                if robot_reason and reason != robot_reason:
+                    detail += "; zusätzlich " + reasons.get(robot_reason, "Roboterereignis")
+                sys.stdout.write("Unterbrochen: " + detail + ".\n")
+                sys.stdout.flush()
             return response
         finally:
             stop_event.set()

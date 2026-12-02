@@ -1699,6 +1699,14 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("Geplant: sich strecken", output.getvalue())
         self.assertIn("Zustand wird vorher geprüft", output.getvalue())
 
+    def test_quiet_wait_reports_how_to_resume_autonomous_actions(self):
+        listener = SimpleNamespace(listen=lambda *args, **kwargs: io.BytesIO())
+        robot = SimpleNamespace(idle_step=lambda kind: {})
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            listen_for_wake(listener, robot, 6, idling=False, exploring=False)
+        self.assertIn("Eigenständige Aktionen sind aus", output.getvalue())
+        self.assertIn("sei wieder lebendig", output.getvalue())
+
     def test_sleep_is_only_planned_after_a_longer_quiet_period(self):
         options_seen = []
 

@@ -30,6 +30,83 @@ class ActiveIdleTests(unittest.TestCase):
         self.assertEqual(calls, ["explore"])
         self.assertIn("Automatische kurze Fahrten und Drehungen aktiv", output.getvalue())
 
+    def test_pickup_reaction_interruption_only_stops_idle_for_explicit_stop_or_monitor_failure(self):
+        for reason, active in (("pickup", True), (None, True), ("stop", False), ("monitor_error", False)):
+            with self.subTest(reason=reason):
+                pending = iter([True, False])
+                robot = SimpleNamespace(say=lambda text: None, capability=lambda name: {"low": False},
+                                        idle_step=lambda kind: {}, explore_step=lambda: {},
+                                        poll_pickup=lambda: None, take_pickup_event=lambda: next(pending),
+                                        pickup_reaction=lambda: {"interrupted": True, "interrupt_reason": reason})
+                with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
+                     patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
+                     patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
+                     patch("cosmobot.__main__.listen_for_wake", side_effect=KeyboardInterrupt()) as listen, \
+                     patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+                self.assertEqual(listen.call_args.kwargs["idling"], active)
+                self.assertEqual(listen.call_args.kwargs["exploring"], active)
+
+    def test_become_lively_restores_previously_active_exploration(self):
+        calls = []
+        robot = SimpleNamespace(say=lambda text: None, say_acknowledgement=lambda text: None,
+                                capability=lambda name: {"low": False}, idle_step=lambda kind: {},
+                                explore_step=lambda: (calls.append("explore") or {"paused": False}))
+        with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
+             patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
+             patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[ExplorationStopped(), io.BytesIO(b"audio"), IdleTick(), KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.transcribe_recording", return_value="Hey Cozmo, sei wieder lebendig"), \
+             patch("cosmobot.__main__.transcribe", return_value=""), \
+             patch("cosmobot.__main__.random.random", return_value=0.0), \
+             patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+        self.assertEqual(calls, ["explore"])
+
+    def test_explicitly_disabled_exploration_stays_disabled_when_becoming_lively(self):
+        calls = []
+        robot = SimpleNamespace(say=lambda text: None, say_acknowledgement=lambda text: None,
+                                capability=lambda name: {"low": False},
+                                idle_step=lambda kind: (calls.append("idle") or {}),
+                                explore_step=lambda: (calls.append("explore") or {}))
+        with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
+             patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
+             patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[io.BytesIO(b"audio"), io.BytesIO(b"audio"), IdleTick(), KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.transcribe_recording", side_effect=["Hey Cozmo, beende den Erkundungsmodus", "Hey Cozmo, sei wieder lebendig"]), \
+             patch("cosmobot.__main__.transcribe", return_value=""), \
+             patch("cosmobot.__main__.random.random", return_value=0.0), \
+             patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+        self.assertEqual(calls, ["idle"])
+
+    def test_sdk_logs_the_specific_interrupt_reason(self):
+        robot = SDKRobot(SimpleNamespace())
+        robot.send = Mock()
+        robot.receive = Mock(return_value={"ok": True, "interrupted": True, "interrupt_reason": "pickup"})
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            result = robot.command({"type": "idle", "kind": "pickup"})
+        self.assertEqual(result["interrupt_reason"], "pickup")
+        self.assertIn("Unterbrochen: Hochheben.", output.getvalue())
+
+    def test_explicit_stop_wins_if_pickup_and_voice_interrupt_together(self):
+        voice_sent = threading.Event()
+        robot = SDKRobot(SimpleNamespace())
+        robot.interrupt_listener = SimpleNamespace(
+            listen_for_exploration_interrupt=lambda stop_event, interrupt: interrupt("stop"))
+        def send(request):
+            if request.get("type") == "interrupt":
+                voice_sent.set()
+        def receive(timeout):
+            self.assertTrue(voice_sent.wait(2))
+            return {"ok": True, "interrupted": True, "interrupt_reason": "pickup"}
+        robot.send = send
+        robot.receive = receive
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            result = robot.command({"type": "idle", "kind": "pickup"}, interruptible=True, exploration=True)
+        self.assertEqual(result["interrupt_reason"], "stop")
+        self.assertIn("Unterbrochen: Stopp; zusätzlich Hochheben.", output.getvalue())
+
     def test_temporary_charger_pause_does_not_disable_future_exploration(self):
         results = iter([{"paused": True, "temporary": True}, {"paused": False}])
         calls = []
