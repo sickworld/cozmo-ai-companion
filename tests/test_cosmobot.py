@@ -23,7 +23,7 @@ from cosmobot.robot import CozmoRobot, pad_audio, prioritize_audio, raise_pitch,
 from cosmobot.sdk_worker import MotionControl, MovementStopped, SDKDisconnected, dock_robot, explore_step, find_charger, idle_step, look_after_movement, move_robot, robot_capability, serve, split_text
 from cosmobot.voice import NoSpeechDetected, record_wav
 from cosmobot.wakeword import ExplorationStopped, IdleTick, PersonDetected, WAKE, WakeListener, strip_wake
-from cosmobot.__main__ import BatteryTracker, choose_idle_action, listen_for_wake, main
+from cosmobot.__main__ import BatteryTracker, choose_idle_action, choose_idle_wait, listen_for_wake, main
 
 
 class Responses:
@@ -1707,6 +1707,22 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("Eigenständige Aktionen sind aus", output.getvalue())
         self.assertIn("sei wieder lebendig", output.getvalue())
 
+    def test_idle_actions_use_short_random_waits(self):
+        listener = SimpleNamespace(listen=Mock(return_value=io.BytesIO()))
+        with patch("cosmobot.__main__.random.random", return_value=0.5), \
+             patch("cosmobot.__main__.random.uniform", return_value=7.5) as random_wait, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            listen_for_wake(listener, SimpleNamespace(), 6, idling=True, planned_action="blink")
+        random_wait.assert_called_once_with(5, 10)
+        self.assertEqual(listener.listen.call_args.kwargs["idle_seconds"], 7.5)
+
+    def test_idle_waits_mix_short_medium_and_longer_pauses(self):
+        for roll, bounds in ((0.1, (3, 5)), (0.5, (5, 10)), (0.9, (10, 16))):
+            with self.subTest(roll=roll), patch("cosmobot.__main__.random.random", return_value=roll), \
+                 patch("cosmobot.__main__.random.uniform", return_value=bounds[0]) as random_wait:
+                self.assertEqual(choose_idle_wait(), bounds[0])
+                random_wait.assert_called_once_with(*bounds)
+
     def test_sleep_is_only_planned_after_a_longer_quiet_period(self):
         options_seen = []
 
@@ -1716,7 +1732,7 @@ class ConversationTests(unittest.TestCase):
 
         with patch("cosmobot.__main__.random.choice", side_effect=choose):
             self.assertNotEqual(choose_idle_action(False, True, None, 0, 0), "sleep")
-            self.assertEqual(choose_idle_action(False, True, None, 0, 9), "sleep")
+            self.assertEqual(choose_idle_action(False, True, None, 0, 15), "sleep")
         self.assertNotIn("sleep", options_seen[0])
         self.assertIn("sleep", options_seen[1])
 
@@ -1795,17 +1811,17 @@ class ConversationTests(unittest.TestCase):
         with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
              patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
-             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick(), IdleTick(), IdleTick(), IdleTick(), KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 5 + [KeyboardInterrupt()]), \
              patch("cosmobot.__main__.random.choice", side_effect=choose), \
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
-        self.assertNotIn("grumble", seen_options[0])
-        self.assertNotIn("grumble", seen_options[1])
-        self.assertNotIn("comment", seen_options[1])
-        self.assertIn("grumble", seen_options[2])
-        self.assertIn("comment", seen_options[2])
-        self.assertNotIn("grumble", seen_options[3])
-        self.assertNotIn("comment", seen_options[3])
+        for options in seen_options[:4]:
+            self.assertNotIn("grumble", options)
+            self.assertNotIn("comment", options)
+        self.assertIn("grumble", seen_options[4])
+        self.assertIn("comment", seen_options[4])
+        self.assertNotIn("grumble", seen_options[5])
+        self.assertNotIn("comment", seen_options[5])
 
     def test_idle_comment_uses_cozmos_voice(self):
         calls = []
@@ -1913,7 +1929,7 @@ class ConversationTests(unittest.TestCase):
         with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
              patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
-             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 10 + [KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 16 + [KeyboardInterrupt()]), \
              patch("cosmobot.__main__.random.choice", side_effect=lambda options: "sleep" if "sleep" in options else options[0]), \
              patch("cosmobot.__main__.transcribe", side_effect=["Wie geht es dir?", ""]), \
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):

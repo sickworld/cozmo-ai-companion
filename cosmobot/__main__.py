@@ -100,13 +100,20 @@ def choose_idle_action(exploring, idling, previous_idle, idle_intervals, quiet_i
     if not idling:
         return None
     options = [kind for kind in ("hum", "blink", "curious", "happy", "sneeze", "head_up", "head_down", "stamp", "stretch", "arm", "rock") if kind != previous_idle]
-    if idle_intervals + 1 >= 3 and previous_idle != "grumble":
+    if idle_intervals + 1 >= 5 and previous_idle != "grumble":
         options.append("grumble")
-    if idle_intervals + 1 >= 3 and previous_idle != "comment":
+    if idle_intervals + 1 >= 5 and previous_idle != "comment":
         options.append("comment")
-    if quiet_intervals + 1 >= 10 and previous_idle != "sleep":
+    if quiet_intervals + 1 >= 16 and previous_idle != "sleep":
         options.extend(["sleep"] * 3)
     return random.choice(options)
+
+
+def choose_idle_wait():
+    """Mix short pauses with occasional longer rests for a less regular rhythm."""
+    roll = random.random()
+    bounds = (3, 5) if roll < 0.25 else (5, 10) if roll < 0.85 else (10, 16)
+    return random.uniform(*bounds)
 
 
 def acknowledge_interrupted_action(robot):
@@ -152,8 +159,7 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
     try:
         if idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
             native_started = bool(robot.reactions_start())
-        wait_range = (8, 16)
-        options = {"on_wake": on_wake, "idle_seconds": random.uniform(*wait_range) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
+        options = {"on_wake": on_wake, "idle_seconds": choose_idle_wait() if exploring or idling else (60 if hasattr(robot, "capability") else None)}
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
             if hasattr(robot, "watch_faces"):
                 robot.watch_faces(idling)
