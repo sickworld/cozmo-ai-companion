@@ -10,7 +10,7 @@
 ## Microphone and speech
 
 - Allow microphone access for the terminal in macOS. Speak “Hallo Cozmo” or “Hey Cozmo” clearly near the Mac; the robot itself has no microphone.
-- CosmoBot prefers a built-in MacBook microphone when available and shows the chosen input at startup. Use `COSMOBOT_MIC_DEVICE=system ./start.sh` for the system default or set the variable to a microphone name or index. The app does not change the macOS input setting.
+- At startup, choose a listed microphone by number, such as a docked Jabra, or press Enter for the current macOS system default. CosmoBot logs the selected input and does not change macOS settings. Set `COSMOBOT_MIC_DEVICE=system ./start.sh`, or a device name or index, to skip the prompt. Restart to choose another input.
 - A brief microphone overflow while waiting is reported and listening resumes. If an utterance was interrupted, repeat it; repeated overflows require checking the selected input, closing other demanding applications, and restarting. Stop-word recognition can be delayed by microphone latency.
 - After “Ja?”, wait for `Ich höre jetzt zu …` and speak. If no `Du:` line appears, no understandable follow-up was transcribed.
 - `COSMOBOT_MIC_DEBUG=1 ./start.sh` displays levels and the detection threshold without creating a diagnostic audio file. `COSMOBOT_MIC_THRESHOLD` adjusts the fixed threshold; lower values can also pick up more background noise.

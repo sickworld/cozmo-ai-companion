@@ -24,6 +24,8 @@ class SDKRobot:
         self._pickup_pending = False
         self._face_watching = False
         self._face_pending = False
+        self._nudge_watching = False
+        self._nudge_pending = False
 
     def receive(self, timeout=30):
         ready, _, _ = select.select([self.process.stdout], [], [], timeout)
@@ -139,6 +141,12 @@ class SDKRobot:
             raise RuntimeError("Erkunden benötigt das Aktivierungswort und ein Mikrofon.")
         return self.command({"type": "explore"}, timeout=25, interruptible=True, exploration=True)
 
+    def game_wait(self, mode, seconds, since=None):
+        if self.interrupt_listener is None:
+            raise RuntimeError("Das Lichtspiel benötigt das Aktivierungswort und ein Mikrofon.")
+        return self.command({"type": "game_wait", "mode": mode, "seconds": seconds, "since": since},
+                            timeout=15, interruptible=True, exploration=True)
+
     def idle_step(self, kind):
         if self.interrupt_listener is None:
             raise RuntimeError("Leerlaufaktionen benötigen das Aktivierungswort und ein Mikrofon.")
@@ -148,12 +156,27 @@ class SDKRobot:
     def poll_pickup(self):
         with self._pickup_lock:
             watch_faces = self._face_watching
-        response = self.command({"type": "pickup_poll", "watch_faces": watch_faces}, timeout=5)
+            watch_nudges = self._nudge_watching
+        response = self.command({"type": "pickup_poll", "watch_faces": watch_faces, "watch_nudges": watch_nudges}, timeout=5)
         with self._pickup_lock:
             if response.get("pickup"):
                 self._pickup_pending = True
             if response.get("person") and self._face_watching:
                 self._face_pending = True
+            if response.get("nudge") and self._nudge_watching:
+                self._nudge_pending = True
+
+    def watch_nudges(self, enabled):
+        with self._pickup_lock:
+            self._nudge_watching = enabled
+            if not enabled:
+                self._nudge_pending = False
+
+    def take_nudge_event(self):
+        with self._pickup_lock:
+            pending = self._nudge_pending
+            self._nudge_pending = False
+            return pending
 
     def watch_faces(self, enabled):
         with self._pickup_lock:

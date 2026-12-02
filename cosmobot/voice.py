@@ -31,7 +31,7 @@ def _play_ready_cue(ready_cue):
         print("Hörsignal nicht verfügbar; bitte auf die Terminalmeldung achten.", file=sys.stderr, flush=True)
 
 
-def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_ready=None, ready_cue=None):
+def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_ready=None, ready_cue=None, on_wait_check=None):
     # Read short blocks and stop after a pause, while respecting the maximum duration.
     block_size = sample_rate // 10
     blocks = []
@@ -91,6 +91,8 @@ def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_re
             recent_activity.append(rms >= threshold)
             if not heard_speech and sum(recent_activity) >= 2:
                 heard_speech = True
+            if not heard_speech and rms < threshold and on_wait_check:
+                on_wait_check()
             if heard_speech:
                 silent_blocks = 0 if rms >= threshold else silent_blocks + 1
                 if silent_blocks >= 12:
@@ -116,7 +118,7 @@ def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_re
     return result
 
 
-def transcribe(client, seconds, announce=True, wait_seconds=None, ready_cue=None):
+def transcribe(client, seconds, announce=True, wait_seconds=None, ready_cue=None, on_wait_check=None):
     try:
         import sounddevice
     except ImportError as exc:
@@ -124,7 +126,7 @@ def transcribe(client, seconds, announce=True, wait_seconds=None, ready_cue=None
     if announce:
         print(f"Ich höre zu (höchstens {seconds} Sekunden) …")
     on_ready = (lambda: print("Ich höre jetzt zu …", flush=True)) if wait_seconds is not None else None
-    with record_wav(seconds, sounddevice, wait_seconds=wait_seconds, on_ready=on_ready, ready_cue=ready_cue) as recording:
+    with record_wav(seconds, sounddevice, wait_seconds=wait_seconds, on_ready=on_ready, ready_cue=ready_cue, on_wait_check=on_wait_check) as recording:
         if wait_seconds is not None:
             print("Aufnahme beendet. Sprache wird erkannt …", flush=True)
         return transcribe_recording(client, recording)

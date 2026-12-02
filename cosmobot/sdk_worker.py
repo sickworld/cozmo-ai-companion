@@ -99,6 +99,63 @@ class PickupMonitor:
             return pending
 
 
+class NudgeMonitor:
+    """Detect a sudden acceleration while recently stationary and explicitly armed."""
+
+    def __init__(self, clock=None, cooldown=12, threshold=3000):
+        self.lock = threading.Lock()
+        self.clock = clock or time.monotonic
+        self.cooldown = cooldown
+        self.threshold = threshold
+        self.armed_until = 0
+        self.baseline = None
+        self.still_since = None
+        self.last_reaction = None
+        self.pending_at = None
+
+    def arm(self, enabled):
+        with self.lock:
+            now = self.clock()
+            if not enabled or now >= self.armed_until:
+                self.baseline = self.still_since = self.pending_at = None
+            self.armed_until = now + 1.5 if enabled else 0
+
+    def observe(self, robot):
+        now = self.clock()
+        with self.lock:
+            if now >= self.armed_until:
+                self.baseline = self.still_since = self.pending_at = None
+                return
+            voltage = getattr(robot, 'battery_voltage', None)
+            unsafe = (getattr(robot, 'is_on_charger', True) or getattr(robot, 'is_picked_up', True)
+                      or getattr(robot, 'is_falling', True) or getattr(robot, 'is_cliff_detected', True)
+                      or getattr(robot, 'is_moving', True) or not isinstance(voltage, (int, float))
+                      or isinstance(voltage, bool) or not math.isfinite(voltage) or voltage < 3.5)
+            accel = getattr(robot, 'accelerometer', None)
+            try:
+                sample = tuple(float(getattr(accel, axis)) for axis in ('x', 'y', 'z'))
+            except (TypeError, AttributeError, ValueError):
+                sample = ()
+            if unsafe or not sample or not all(math.isfinite(value) for value in sample):
+                self.baseline = self.still_since = self.pending_at = None
+                return
+            if self.baseline is None:
+                self.baseline, self.still_since = sample, now
+                return
+            difference = math.sqrt(sum((a - b) ** 2 for a, b in zip(sample, self.baseline)))
+            if (now - self.still_since >= 0.8 and difference >= self.threshold
+                    and (self.last_reaction is None or now - self.last_reaction >= self.cooldown)):
+                self.last_reaction = self.pending_at = now
+            self.baseline = tuple(0.9 * old + 0.1 * new for old, new in zip(self.baseline, sample))
+
+    def take(self):
+        with self.lock:
+            now = self.clock()
+            pending = self.pending_at is not None and now - self.pending_at <= 1.5 and now < self.armed_until
+            self.pending_at = None
+            return pending
+
+
 class PersonMonitor:
     """React to a newly visible face, with hysteresis and a cooldown."""
 
@@ -670,17 +727,29 @@ def high_five(robot, control):
         return not (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
                     or getattr(robot, "is_carrying_block", False) or voltage is None or voltage < 3.5)
 
-    def perform(start, timeout):
+    def perform(start, timeout, label):
         if not safe():
+            print(f"Fist Bump: {label} nicht gestartet; Sicherheitsprüfung fehlgeschlagen.", file=sys.stderr, flush=True)
             return False
         action = control.start(start)
         try:
             deadline = time.monotonic() + timeout
             while action.is_running:
-                if not safe() or time.monotonic() >= deadline:
+                if not safe():
+                    print(f"Fist Bump: {label} wegen unsicherem Zustand abgebrochen.", file=sys.stderr, flush=True)
+                    return False
+                if time.monotonic() >= deadline:
+                    print(f"Fist Bump: {label} nach {timeout} Sekunden abgebrochen (Timeout).", file=sys.stderr, flush=True)
                     return False
                 time.sleep(0.1)
-            return safe() and not action.has_failed
+            if not safe():
+                print(f"Fist Bump: {label} beendet; Sicherheitsprüfung fehlgeschlagen.", file=sys.stderr, flush=True)
+                return False
+            if action.has_failed:
+                reason = getattr(action, "failure_reason", None)
+                print(f"Fist Bump: {label} vom SDK als fehlgeschlagen gemeldet" + (f" ({reason})" if reason else "") + ".", file=sys.stderr, flush=True)
+                return False
+            return True
         finally:
             if action.is_running:
                 try:
@@ -694,11 +763,11 @@ def high_five(robot, control):
         if not safe():
             return False
         print("Fist Bump: Gabel wird abgesenkt …", file=sys.stderr, flush=True)
-        return perform(lambda: robot.set_lift_height(0.0, max_speed=1.5), 8)
+        return perform(lambda: robot.set_lift_height(0.0, max_speed=1.5), 8, "Gabel absenken")
 
     print("Fist Bump: Einladungsanimation startet …", file=sys.stderr, flush=True)
     animation_started = time.monotonic()
-    if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpRequestOnce, ignore_body_track=True), 12):
+    if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpRequestOnce, ignore_body_track=True), 12, "Einladung"):
         lower_lift()
         return "Der Fist Bump hat gerade nicht geklappt."
     print(f"Fist Bump: Einladung beendet ({time.monotonic() - animation_started:.1f} s).", file=sys.stderr, flush=True)
@@ -714,7 +783,7 @@ def high_five(robot, control):
         position = getattr(robot, "lift_ratio", None)
         if isinstance(position, (int, float)) and math.isfinite(position) and abs(position - baseline) >= 0.05:
             print("Fist Bump: Gabelbewegung erkannt; Erfolgsanimation startet …", file=sys.stderr, flush=True)
-            if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpSuccess, ignore_body_track=True), 12):
+            if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpSuccess, ignore_body_track=True), 12, "Erfolgsanimation"):
                 lower_lift()
                 return "Ich habe eine Gabelbewegung erkannt, aber die High-Five-Animation hat nicht geklappt."
             if not lower_lift():
@@ -907,6 +976,26 @@ def show_interrupted_face(robot):
             action.wait_for_completed(timeout=3)
 
 
+def cube_game_wait(robot, control, mode, seconds, since=None):
+    """Wait for a random start or a cube tap without moving the robot."""
+    if mode not in {'delay', 'tap'} or not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not 0 < seconds <= 6:
+        raise ValueError('Ungültige Spielzeit')
+    if mode == 'tap' and (not isinstance(since, (int, float)) or isinstance(since, bool) or not math.isfinite(since)):
+        raise ValueError('Ungültiger Spielstart')
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        control.check()
+        if mode == 'tap':
+            cubes = list(robot.world.connected_light_cubes)
+            if not cubes:
+                return {'tapped': False, 'message': 'Der Würfel ist nicht mehr verbunden.'}
+            if any(isinstance(getattr(cube, 'last_tapped_time', None), (int, float)) and cube.last_tapped_time >= since for cube in cubes):
+                return {'tapped': True, 'message': 'Würfelberührung erkannt.'}
+        time.sleep(0.05)
+    control.check()
+    return {'tapped': False, 'message': 'Zeit abgelaufen.' if mode == 'tap' else 'Bereit.'}
+
+
 def grumble_reaction(robot, control, trigger, wtf=False):
     """Keep a failed facial animation from blocking an idle complaint."""
     face_failed = False
@@ -950,6 +1039,18 @@ def idle_step(robot, control, kind):
     from cozmo.util import degrees
 
     control.check()
+    if kind == "nudge":
+        if (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                or robot.battery_voltage is None or robot.battery_voltage < 3.5):
+            return {"message": "Schubs-Reaktion wegen Lage oder Akku ausgelassen."}
+        phrase = random.choice(("Hey, wer schubst denn da?", "Huch! Ich bin doch kein Spielball!",
+                                "He! Meine Räder waren gerade gemütlich!"))
+        print("Schubs: Cozmo: " + phrase, file=sys.stderr, flush=True)
+        action = control.start(lambda: robot.say_text(phrase, play_excited_animation=False, use_cozmo_voice=True))
+        if not wait_for_action(robot, action, timeout=8):
+            return {"failed": True, "recoverable": True, "message": "Schubs-Reaktion konnte nicht abgespielt werden."}
+        control.check()
+        return {"message": "Schubs-Reaktion abgeschlossen."}
     if kind == "pickup":
         return pickup_reaction(robot, control, Triggers.CodeLabFrustrated)
     if kind in {"grumble", "wtf"}:
@@ -1218,6 +1319,8 @@ def robot_capability(robot, name, value=None):
         action = robot.turn_towards_face(face)
         looked = wait_for_action(robot, action, timeout=8)
         return {"message": "Ich schaue dich an." if looked else "Ich konnte mich nicht zu dir drehen.", "looked": looked, "name": face.name or None}
+    if name == "cube_status":
+        return {"count": len(list(robot.world.connected_light_cubes))}
     if name in {"cubes_on", "cubes_off"}:
         from cozmo import lights
         cubes = list(robot.world.connected_light_cubes)
@@ -1260,10 +1363,21 @@ def serve(robot):
                     "pending_explore": None, "pending_idle_kind": None,
                     "pickup_interrupted": False, "idle_kind": None}
     pickup_monitor = PickupMonitor()
+    nudge_monitor = NudgeMonitor()
     person_monitor = PersonMonitor()
     face_warning = False
     pickup_shutdown = threading.Event()
     native_reactions = NativeReactions(robot)
+
+    def on_robot_state(evt, **kwargs):
+        nudge_monitor.observe(robot)
+
+    try:
+        from cozmo.robot import EvtRobotStateUpdated
+        robot.add_event_handler(EvtRobotStateUpdated, on_robot_state)
+        print("Schubs-Erkennung: Beschleunigungssensor aktiv während des Wartens.", file=sys.stderr, flush=True)
+    except Exception as exc:
+        print("Schubs-Erkennung nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
 
     def watch_pickup():
         warned = False
@@ -1310,7 +1424,7 @@ def serve(robot):
                 requests.put(line)
                 continue
             if request.get("type") != "interrupt":
-                if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"}:
+                if request.get("type") in {"explore", "idle", "look_after_move", "look_wake", "game_wait"}:
                     with speech_lock:
                         speech_state["pending_explore"] = MotionControl()
                         speech_state["pending_idle_kind"] = request.get("kind") if request.get("type") == "idle" else None
@@ -1349,6 +1463,7 @@ def serve(robot):
             if request.get("type") == "close":
                 break
             if request.get("type") == "pickup_poll":
+                nudge_monitor.arm(bool(request.get("watch_nudges")))
                 person = False
                 if request.get("watch_faces"):
                     try:
@@ -1358,7 +1473,10 @@ def serve(robot):
                         if not face_warning:
                             print("Gesichtserkennung nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
                             face_warning = True
-                send({"ok": True, "pickup": pickup_monitor.take(), "person": person})
+                response = {"ok": True, "pickup": pickup_monitor.take(), "person": person}
+                if request.get("watch_nudges"):
+                    response["nudge"] = nudge_monitor.take()
+                send(response)
                 continue
             if request.get("type") in {"reactions_start", "freeplay_start"}:
                 freeplay = request.get("type") == "freeplay_start"
@@ -1372,10 +1490,10 @@ def serve(robot):
                 native_reactions.stop()
                 send({"ok": True})
                 continue
-            if request.get("type") in {"move", "explore", "idle", "look_after_move", "look_wake"}:
+            if request.get("type") in {"move", "explore", "idle", "look_after_move", "look_wake", "game_wait"}:
                 with speech_lock:
-                    motion = speech_state["pending_explore"] if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"} else MotionControl()
-                    if request.get("type") in {"explore", "idle", "look_after_move", "look_wake"}:
+                    motion = speech_state["pending_explore"] if request.get("type") in {"explore", "idle", "look_after_move", "look_wake", "game_wait"} else MotionControl()
+                    if request.get("type") in {"explore", "idle", "look_after_move", "look_wake", "game_wait"}:
                         speech_state["pending_explore"] = None
                         speech_state["pending_idle_kind"] = None
                     was_pending_pickup = speech_state["pickup_interrupted"] and motion.stopped.is_set()
@@ -1395,6 +1513,9 @@ def serve(robot):
                             message = result["message"]
                         elif request.get("type") == "look_wake":
                             result = look_for_person(robot, motion)
+                            message = result["message"]
+                        elif request.get("type") == "game_wait":
+                            result = cube_game_wait(robot, motion, request.get("mode"), request.get("seconds"), request.get("since"))
                             message = result["message"]
                         else:
                             result = {}

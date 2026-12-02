@@ -17,7 +17,7 @@ Im SDK-Aktivierungsmodus ist Cozmos eigenständiges Freeplay standardmäßig ein
 1. Cozmo auf seine angeschlossene Ladestation stellen.
 2. iPhone oder iPad mit Cozmos WLAN und per USB mit dem Mac verbinden.
 3. Die Cozmo-App öffnen und in den Einstellungen **Enable SDK** auswählen. Die App geöffnet lassen.
-4. Im Projektordner `./start.sh` ausführen und nach „Bereit“ **„Hey Cozmo“** sagen. Mit **Ctrl+C** beenden.
+4. Im Projektordner `./start.sh` ausführen und das Mikrofon aus der Liste auswählen. Enter nimmt den macOS-Standard. Nach „Bereit“ **„Hey Cozmo“** sagen. Mit **Ctrl+C** beenden.
 
 Cozmo selbst hat kein Mikrofon. Sprich in Richtung des ausgewählten Mac-Mikrofons; der Name erscheint beim Start im Terminal.
 
@@ -35,6 +35,10 @@ Cozmo selbst hat kein Mikrofon. Sprich in Richtung des ausgewählten Mac-Mikrofo
 | „Erzähl mir einen Witz“, „schimpf mal“ | Witz mit Lachen oder spielerisches Schimpfen |
 | „Mach das Büro an“, „dimme das Licht im Wohnzimmer auf 30 Prozent“ | Hue-Lampe oder Raum über die lokale Bridge steuern |
 | „Wie ist das Wetter in Berlin, Deutschland?“, „Wie spät ist es?“ | Wetter, Uhrzeit und Datum abfragen |
+| „Stell einen Timer auf fünf Minuten“, „Erinnere mich in zehn Minuten an die Pizza“ | Timer und Erinnerung während des laufenden Programms |
+| „Aktiviere Szene Lesen im Büro“, „Welche Lichter sind an?“ | Hue-Szenen und Lichtstatus |
+| „Guten Morgen“, „Gute Nacht“, „Wie ist die Luftqualität in Berlin?“ | Routinen und Umweltinformationen |
+| „Starte das Lichtspiel mit der Lampe Büro“ | Bei einem Hue-Blinksignal schnell einen verbundenen Cozmo-Würfel antippen |
 
 Mehr Details stehen unter [Bewegung](#bewegung), [Kamera, Gesichter und Persönlichkeit](#kamera-gesichter-und-persönlichkeit) und [Akku](#akku). Architektur und offene Punkte: [Architektur](docs/ARCHITECTURE.md) · [Plan](PLAN.md).
 
@@ -96,7 +100,30 @@ Für Wetterfragen wie „Wie ist das Wetter in Berlin, Deutschland?“ oder „R
 COSMOBOT_WEATHER_LOCATION=Berlin, Deutschland
 ```
 
+Für wiederkehrende falsch verstandene Ortsnamen können optionale Alternativen mit `|` getrennt in `COSMOBOT_WEATHER_LOCATION_ALIASES` stehen. Sie werden bei Wetter- und Luftqualitätsfragen genau dem Standardort zugeordnet. Ein eindeutiger erster Teil eines zusammengesetzten Ortsnamens wie „Korntal“ für „Korntal-Münchingen“ wird ebenfalls akzeptiert.
+
 Bei mehrdeutigen Orten die Frage mit Region oder Land wiederholen. Tageswerte sind Vorhersagen; die höchste stündliche Niederschlagswahrscheinlichkeit ist keine Tageswahrscheinlichkeit. Die Daten stammen von [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); Temperaturen werden gerundet und Wettercodes übersetzt. Die kostenlose API ist für [nicht kommerzielle Nutzung](https://open-meteo.com/en/terms) vorgesehen. „Wie spät ist es?“ und „Welcher Tag ist heute?“ beantwortet Cozmo lokal anhand der Mac-Zeit.
+
+„Welche Szenen habe ich?“ und „Aktiviere Szene Lesen im Büro“ nutzen gespeicherte Hue-Szenen. Sind Szenennamen mehrfach vorhanden, nenne zusätzlich den Raum; bleiben sie mehrdeutig, wird nichts geschaltet. „Welche Lichter sind an?“ und „Ist das Licht im Wohnzimmer an?“ lesen den Bridge-Status. Bei Räumen bedeutet „an“, dass mindestens eine Lampe als eingeschaltet gemeldet wird.
+
+Nach angenommenen Lichtbefehlen antwortet Cozmo mit kurzen, zufälligen Sprüchen; die technische Bestätigung der Bridge steht weiterhin im Log. Sein kleines freches „Gewissen“ kommentiert gelegentlich erfolgreiche Lichtbefehle, Timer oder Bewegungen. Zwischen den Einwürfen liegen mindestens zwei Minuten; es ist eine lokale Auswahl vorformulierter Sprüche.
+
+„Stell einen Timer auf fünf Minuten“, „Erinnere mich in zehn Minuten an die Pizza“ und „Stopp den Timer“ funktionieren während CosmoBot läuft. Sprich den Timer-Befehl nach dem Aktivierungswort; „Stopp den Timer“ löscht alle laufenden Timer. Bis zu fünf Timer werden nur im Speicher gehalten und gehen beim Beenden verloren. Im Aktivierungsmodus kann eine fällige Erinnerung Freeplay oder eine stille Zuhörphase unterbrechen; während einer laufenden Aufnahme, Antwort, KI- oder Netzwerkanfrage wird sie gegebenenfalls verzögert. Die Textkonsole meldet fällige Timer erst, nachdem eine Eingabe abgeschlossen ist. Optional trägt man eine **einzelne, eindeutig benannte Lampe** in `.env` ein; sie erhält dann zusätzlich zum gesprochenen Hinweis einen zeitlich begrenzten Hue-Blinkeffekt, sofern sie bereits eingeschaltet ist und ihn unterstützt:
+
+```text
+COSMOBOT_TIMER_LIGHT=Arbeitszimmer
+```
+
+„Guten Morgen“ und „Gute Nacht“ starten kleine Routinen. Ohne zusätzliche Konfiguration begrüßt Cozmo dich beziehungsweise wünscht dir eine gute Nacht; die Morgenroutine liest bei gesetztem `COSMOBOT_WEATHER_LOCATION` auch das Wetter vor. Auf Wunsch können eindeutige Szenennamen in `.env` ergänzt werden; nur dann werden bei der jeweiligen Routine Lampen geschaltet:
+
+```text
+COSMOBOT_MORNING_SCENE=Frühstück
+COSMOBOT_NIGHT_SCENE=Nachtlicht
+```
+
+„Wie ist die Luftqualität in Berlin, Deutschland?“ und „Wie ist der UV-Index in Berlin, Deutschland?“ fragen aktuelle **modellierte** Werte ab; der Ort wird wie bei der Wetterabfrage an Open-Meteo übertragen. Quelle: [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api) und Copernicus Atmosphere Monitoring Service (CAMS). Die Daten sind keine Messung in deiner Wohnung.
+
+Beim „Lichtspiel mit der Lampe Büro“ wartet Cozmo eine zufällige kurze Zeit und löst den Hue-Blinkeffekt aus. Tippe danach innerhalb von sechs Sekunden einen verbundenen Cozmo-Würfel an. Die benannte Hue-Lampe muss schon an sein und den Effekt unterstützen; Cozmo schaltet sie dafür nicht eigenständig ein. „Stopp“ kann die Wartephasen abbrechen. Das Lichtspiel und die Timer-Übergabe sind automatisiert geprüft, müssen aber noch mit Cozmo und Würfeln getestet werden.
 
 ## Gespräch und Mikrofon
 
@@ -106,9 +133,9 @@ Während einer KI-Antwort kann Cozmo Kopf und Gabel passend zur Stimmung bewegen
 
 Unterbrichst du Cozmo beim Sprechen mit „Stopp“ oder dem Aktivierungswort, kann er kurz verärgert schauen. Dafür wird nur sein Display verwendet; die Anzeige endet, bevor er antwortet, damit das SDK nicht noch mit dem Gesicht beschäftigt ist. Bei „Stopp“ wartet er danach wieder auf das Aktivierungswort; bei „Hallo Cozmo“ sucht er dich und bittet um Wiederholung. Das Terminal meldet, wann das Mikrofon für eine Unterbrechung geöffnet ist und ob ein Unterbrechungswort erkannt wurde. Die überarbeitete Übergabe muss noch am echten Cozmo getestet werden.
 
-Das Aktivierungswort wird mit Vosk und einem lokal installierten deutschen Modell erkannt. Dabei lauscht das Mac-Mikrofon kontinuierlich; erst nach einer erkannten Aktivierung werden Audiodaten zur Transkription an OpenAI gesendet. Die Aufnahme enthält bis zu drei Sekunden unmittelbar vor der Erkennung und endet nach etwa 0,8 Sekunden Stille. So kann eine direkt angeschlossene Frage mit aufgenommen werden; bei längeren Sprechpausen kann sie allerdings abgeschnitten werden. Erkennt Vosk vermutlich nur das Aktivierungswort, sagt Cozmo „Ja?“ parallel zur vollständigen Online-Transkription. Auch wenn die lokale Einschätzung falsch liegt, wird die ganze Aufnahme transkribiert und eine mitgesprochene Frage bleibt erhalten. Im anschließenden zwölfsekündigen Gesprächsfenster wird erkannte Sprache ebenfalls an OpenAI gesendet; dabei können auch andere Stimmen oder Geräusche eine Aufnahme auslösen. Eine falsche Aktivierung ist möglich. Während der KI-Verarbeitung ist das Mikrofon geschlossen.
+Das Aktivierungswort wird mit Vosk und einem lokal installierten deutschen Modell erkannt. Dabei lauscht das Mac-Mikrofon kontinuierlich; erst nach einer erkannten Aktivierung werden Audiodaten zur Transkription an OpenAI gesendet. Die Aufnahme enthält bis zu drei Sekunden unmittelbar vor der Erkennung und endet nach etwa 1,2 Sekunden Stille. So kann eine direkt angeschlossene Frage mit aufgenommen werden; bei längeren Sprechpausen kann sie allerdings abgeschnitten werden. Erkennt Vosk vermutlich nur das Aktivierungswort, sagt Cozmo „Ja?“ parallel zur vollständigen Online-Transkription. Auch wenn die lokale Einschätzung falsch liegt, wird die ganze Aufnahme transkribiert und eine mitgesprochene Frage bleibt erhalten. Im anschließenden zwölfsekündigen Gesprächsfenster wird erkannte Sprache ebenfalls an OpenAI gesendet; dabei können auch andere Stimmen oder Geräusche eine Aufnahme auslösen. Eine falsche Aktivierung ist möglich. Während der KI-Verarbeitung ist das Mikrofon geschlossen.
 
-CosmoBot bevorzugt ein eingebautes MacBook-Mikrofon, wenn es verfügbar ist, und zeigt das ausgewählte Mikrofon beim Start an. Die macOS-Systemeinstellung bleibt unverändert. Ohne eingebautes MacBook-Mikrofon wird der Systemeingang verwendet. Mit `COSMOBOT_MIC_DEVICE=system ./start.sh` lässt sich ausdrücklich der Systemeingang auswählen; alternativ kann dort ein Gerätename oder eine Gerätenummer angegeben werden. Cozmo selbst hat kein Mikrofon, sprich also in Reichweite des ausgewählten Mac-Mikrofons.
+Beim interaktiven Start fragt CosmoBot nach dem Mikrofon und zeigt die Eingabegeräte samt Nummer an. Enter wählt den macOS-Standard; mit einer Nummer kannst du etwa ein Jabra auswählen. Die macOS-Systemeinstellung wird nicht geändert. Ohne interaktives Terminal wird der Systemstandard verwendet. `COSMOBOT_MIC_DEVICE=system ./start.sh` wählt ihn ohne Nachfrage; alternativ lässt sich ein Gerätename oder eine Gerätenummer vorgeben. Die gewählte Gerätenummer gilt für diesen Lauf. Für einen anderen Eingang CosmoBot neu starten; bereits geöffnete Aufnahmen wechseln nicht mitten im Satz das Gerät.
 
 Ein kurzer Mikrofonüberlauf während des Wartens wird mit einem Hinweis abgefangen; dabei können Wörter verloren gehen. Wird eine laufende Sprachaufnahme unterbrochen, bittet CosmoBot um Wiederholung. Bei wiederholten Überläufen prüfe das gewählte Mikrofon und die Systemauslastung. Die tatsächliche Mikrofonlatenz hängt vom Gerät ab und kann die Erkennung von „Stopp“ verzögern.
 
@@ -154,6 +181,10 @@ Bei jedem Start legt CosmoBot zusätzlich eine Logdatei unter `.diagnostics/` an
 „Stampf mal“ startet das kurze Stampfen auch auf Befehl. Es benötigt einen freien Platz auf dem Boden und ist mit „Stopp“ unterbrechbar; der Sprachstopp kann verzögert reagieren oder überhört werden.
 
 „Fist Bump“, „High Five“ oder „Gib mir ein High Five“ startet Cozmos eingebaute Fist-Bump-Animationen. Warte, bis die erste Animation zu Ende ist, und bewege dann seine Gabel ganz leicht; erkennt das SDK innerhalb von acht Sekunden eine Positionsänderung, spielt er die Erfolgsanimation und senkt anschließend die Gabel ab. Der erfolgreiche Ablauf kommt ohne zusätzliche technische Ansage aus. Die Positionsänderung ist nur ein Annäherungswert für die Berührung und kann übersehen oder durch andere Bewegungen ausgelöst werden. Die Funktion läuft nur auf dem Boden bei ausreichendem Akku und ohne getragenen Würfel; sie ist mit „Stopp“ unterbrechbar. Die Erkennung wurde am echten Cozmo ausprobiert; der überarbeitete Ablauf muss dort noch getestet werden.
+
+Während Cozmo im Aktivierungsmodus wartet, kann er auf einen leichten Schubs mit einem kurzen Spruch reagieren. Dazu vergleicht er Beschleunigungswerte aus seinem Kopf, nachdem er kurz stillgestanden hat. Eigenbewegung, Hochheben, Ladestation und unsichere Lage unterdrücken die Reaktion; nach einem erkannten Impuls gibt es eine Pause. Der Logeintrag lautet „Möglicher Schubs erkannt“: Es handelt sich nicht um einen Berührungssensor, sodass Stöße übersehen oder andere Erschütterungen erkannt werden können. Beim Sprechen und während direkter Befehle ist diese eigene Erkennung nicht aktiv. Die Empfindlichkeit muss noch am echten Cozmo ausprobiert werden.
+
+Wenn beim Fist Bump etwas schiefgeht, antwortet Cozmo möglichst natürlich; die technische Meldung und ein etwaiger SDK-Fehlergrund stehen weiterhin im Log. Sicherheitsmeldungen bleiben verständlich erhalten.
 
 Mit „Streck dich“ und „Wipp mal“ kannst du die beiden anderen Bewegungen direkt auslösen. Sie sind ebenfalls unterbrechbar und müssen noch mit echter Hardware getestet werden.
 

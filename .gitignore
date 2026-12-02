@@ -10,4 +10,5 @@ __pycache__/
 .models/
 .cosmobot-memory.json
 .cosmobot-hue.json
+.cosmobot-settings-*
 .cosmobot-notes-*

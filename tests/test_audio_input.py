@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from cosmobot.audio_input import input_device
+from cosmobot.audio_select import choose_microphone
 from cosmobot.voice import NoSpeechDetected, record_wav
 from cosmobot.wakeword import WakeListener
 
@@ -70,22 +71,42 @@ class AudioOverflowTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as errors, listener.listen(6) as result, wave.open(result, "rb") as recording:
             recorded = recording.readframes(recording.getnframes())
         self.assertEqual(len(recognizers), 2)
-        self.assertEqual(recorded, FRESH_AUDIO + WAKE_AUDIO + SILENCE * 8)
+        self.assertEqual(recorded, FRESH_AUDIO + WAKE_AUDIO + SILENCE * 12)
         self.assertIn("höre weiter", errors.getvalue())
         self.assertEqual(settings[0]["latency"], 0.1)
 
-    def test_selects_builtin_macbook_input_without_changing_system_default(self):
+    def test_wake_recording_keeps_question_after_a_short_pause(self):
+        blocks = [(WAKE_AUDIO, False)] + [(SILENCE, False)] * 9 + [(FRESH_AUDIO, False)] * 2 + [(SILENCE, False)] * 12
+        listener, _, _ = self.make_listener(blocks)
+        with listener.listen(6) as result, wave.open(result, "rb") as recording:
+            recorded = recording.readframes(recording.getnframes())
+        self.assertEqual(recorded, WAKE_AUDIO + SILENCE * 9 + FRESH_AUDIO * 2 + SILENCE * 12)
+
+    def test_system_input_is_default_but_explicit_overrides_still_work(self):
         devices = [{"name": "Wireless headset", "max_input_channels": 1},
                    {"name": "MacBook Pro-Mikrofon", "max_input_channels": 1}]
         sounddevice = SimpleNamespace(query_devices=lambda: devices)
         with patch.dict(os.environ, {"COSMOBOT_MIC_DEVICE": ""}):
-            self.assertEqual(input_device(sounddevice), 1)
+            self.assertIsNone(input_device(sounddevice))
         with patch.dict(os.environ, {"COSMOBOT_MIC_DEVICE": "Wireless headset"}):
             self.assertEqual(input_device(sounddevice), "Wireless headset")
         with patch.dict(os.environ, {"COSMOBOT_MIC_DEVICE": "0"}):
             self.assertEqual(input_device(sounddevice), 0)
         with patch.dict(os.environ, {"COSMOBOT_MIC_DEVICE": "system"}):
             self.assertIsNone(input_device(sounddevice))
+
+    def test_startup_selection_supports_system_default_jabra_and_invalid_retry(self):
+        sounddevice = SimpleNamespace(
+            query_devices=lambda: [{'name': 'MacBook Mikrofon', 'max_input_channels': 1},
+                                   {'name': 'Jabra Headset', 'max_input_channels': 1},
+                                   {'name': 'Lautsprecher', 'max_input_channels': 0}],
+            default=SimpleNamespace(device=[1, 2]))
+        output = io.StringIO()
+        self.assertEqual(choose_microphone(sounddevice, io.StringIO('\n'), output), 'system')
+        self.assertIn('macOS-Standard (Jabra Headset)', output.getvalue())
+        self.assertEqual(choose_microphone(sounddevice, io.StringIO('2\n1\n'), io.StringIO()), '1')
+        with self.assertRaises(EOFError):
+            choose_microphone(sounddevice, io.StringIO(''), io.StringIO())
 
     def test_overflow_after_wake_discards_the_incomplete_question(self):
         listener, _, _ = self.make_listener([(WAKE_AUDIO, False), (FRESH_AUDIO, True)])

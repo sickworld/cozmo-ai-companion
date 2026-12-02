@@ -47,22 +47,37 @@ def _normalize(value):
     return re.sub(r'\s+', ' ', value.strip().casefold())
 
 
+def _configured_location(location, default_location):
+    """Resolve only explicit, locally configured aliases for the default place."""
+    aliases = setting('COSMOBOT_WEATHER_LOCATION_ALIASES').split('|')
+    if location and default_location and _normalize(location) in {_normalize(alias) for alias in aliases if alias.strip()}:
+        return default_location
+    return location or default_location
+
+
 def find_location(location, get=get_json):
     parts = [part.strip() for part in location.split(',') if part.strip()]
     if not parts or len(parts) > 3 or len(parts[0]) < 2 or len(location) > 120:
         raise WeatherError('Nenne mir bitte einen Ort für das Wetter.')
     response = get('https://geocoding-api.open-meteo.com/v1/search',
                    {'name': parts[0], 'count': 20, 'language': 'de', 'format': 'json'})
-    candidates = []
+    exact = []
+    compound = []
     results = response.get('results')
     if results is not None and not isinstance(results, list):
         raise WeatherError('Der Wetterdienst hat ungültige Ortsdaten geliefert.')
     for item in results or []:
-        if not isinstance(item, dict) or _normalize(str(item.get('name', ''))) != _normalize(parts[0]):
+        if not isinstance(item, dict):
             continue
-        qualifiers = {_normalize(str(item.get(k) or '')) for k in ('country', 'country_code', 'admin1', 'admin2')}
+        name = _normalize(str(item.get('name', '')))
+        requested = _normalize(parts[0])
+        qualifiers = {_normalize(str(item.get(k) or '')) for k in ('country', 'country_code', 'admin1', 'admin2', 'admin3', 'admin4')}
         if all(_normalize(part) in qualifiers for part in parts[1:]):
-            candidates.append(item)
+            if name == requested:
+                exact.append(item)
+            elif name.startswith(requested + '-'):
+                compound.append(item)
+    candidates = exact or compound
     if not candidates:
         raise WeatherError('Diesen Ort habe ich nicht gefunden. Bitte nenne Ort und gegebenenfalls Land.')
     if len(candidates) != 1:
@@ -94,6 +109,45 @@ def weather_description(code):
     return 'wechselhaft oder nicht näher angegeben'
 
 
+def air_intent(text):
+    value = text.strip().casefold()
+    uv = bool(re.search(r'\buv(?:[ -]?index)?\b', value))
+    air = bool(re.search(r'\b(?:luftqualität|luftverschmutzung|feinstaub)\b|\bwie\s+(?:ist|gut|schlecht)\s+die\s+luft\b', value))
+    if not (uv or air):
+        return None
+    if re.search(r'\b(?:morgen|übermorgen|gestern)\b', value):
+        return {'unsupported': True, 'uv': uv, 'location': ''}
+    match = re.search(r'\bin\s+([\wäöüß .,-]+?)(?:\s+(?:heute|gerade|aktuell))?[?.!]*$', value)
+    return {'uv': uv, 'location': match.group(1).strip(' ,.') if match else ''}
+
+
+def handle_air(intent, get=get_json, default_location=None):
+    if intent.get('unsupported'):
+        return 'Luftqualität und UV-Index kann ich zurzeit für den aktuellen Zeitpunkt abrufen.'
+    default_location = setting('COSMOBOT_WEATHER_LOCATION') if default_location is None else default_location
+    location = _configured_location(intent.get('location'), default_location)
+    if not location:
+        return 'Bitte nenne den Ort in deiner Frage, zum Beispiel: Wie ist die Luftqualität in Berlin?'
+    try:
+        place = find_location(location, get)
+        field = 'uv_index' if intent['uv'] else 'european_aqi'
+        result = get('https://air-quality-api.open-meteo.com/v1/air-quality',
+                     {'latitude': place['latitude'], 'longitude': place['longitude'], 'current': field, 'timezone': 'auto'})
+        current = result.get('current')
+        if not isinstance(current, dict):
+            raise WeatherError('Für diese Frage fehlen gerade Daten zur Luftqualität.')
+        value = _number(current.get(field))
+        if value < 0:
+            raise WeatherError('Für diese Frage fehlen gerade Daten zur Luftqualität.')
+        timestamp = current.get('time', '')
+        time_part = f" um {timestamp[-5:]} Uhr" if isinstance(timestamp, str) and re.search(r'\d{2}:\d{2}$', timestamp) else ''
+        if intent['uv']:
+            return f'Der modellierte UV-Index in {place["name"]} liegt{time_part} bei {value:.1f}. Quelle: Open-Meteo und CAMS.'
+        return f'Der modellierte europäische Luftqualitätsindex in {place["name"]} liegt{time_part} bei {round(value)}. Quelle: Open-Meteo und CAMS.'
+    except WeatherError as exc:
+        return str(exc)
+
+
 def _number(value):
     if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
         raise WeatherError('Für diese Wetterfrage fehlen gerade Daten.')
@@ -101,7 +155,8 @@ def _number(value):
 
 
 def handle_weather(intent, get=get_json, default_location=None):
-    location = intent.get('location') or (setting('COSMOBOT_WEATHER_LOCATION') if default_location is None else default_location)
+    default_location = setting('COSMOBOT_WEATHER_LOCATION') if default_location is None else default_location
+    location = _configured_location(intent.get('location'), default_location)
     if not location:
         return 'Bitte nenne den Ort in deiner Wetterfrage, zum Beispiel: Wie ist das Wetter in Berlin?'
     try:
@@ -123,7 +178,8 @@ def handle_weather(intent, get=get_json, default_location=None):
                 amount = _number(current.get('precipitation'))
                 rain = 'meldet der Wetterdienst Niederschlag' if amount > 0 else 'meldet der Wetterdienst gerade keinen Niederschlag'
                 return f'In {name} {rain}{time_part}. Es sind {temp} Grad.'
-            return f'In {name} sind es{time_part} {temp} Grad; das Wetter ist {weather_description(code)}.'
+            remark = ' Ein Schirm könnte nützlich sein!' if code in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82) else ''
+            return f'In {name} sind es{time_part} {temp} Grad; das Wetter ist {weather_description(code)}.' + remark
         index = 1 if intent['when'] == 'tomorrow' else 0
         label = 'morgen' if index else 'heute'
         daily = forecast.get('daily', {})

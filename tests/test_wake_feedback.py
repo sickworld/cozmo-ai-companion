@@ -88,7 +88,7 @@ class WakeFeedbackTests(unittest.TestCase):
 
         class Stream:
             def __init__(self, **kwargs):
-                self.blocks = iter([speech] + [speech] * post_speech + [silence] * 8)
+                self.blocks = iter([speech] + [speech] * post_speech + [silence] * 12)
             def __enter__(self):
                 return self
             def __exit__(self, *args):

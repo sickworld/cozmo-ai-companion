@@ -146,7 +146,7 @@ class WakeListener:
                 if rms >= threshold:
                     post_wake_speech_blocks += 1
                 silent = silent + 1 if rms < threshold else 0
-                if silent >= 8 or len(captured) >= seconds * 10 + len(preroll):
+                if silent >= 12 or len(captured) >= seconds * 10 + len(preroll):
                     break
         recording = io.BytesIO()
         recording.name = "aufnahme.wav"

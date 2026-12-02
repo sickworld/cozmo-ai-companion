@@ -29,6 +29,8 @@ The main process uses Python 3.11+ and handles the microphone, configuration, an
 | `motion_intent.py` | Classify some flexible movement requests and validate bounded action plans |
 | `commands.py`, `movement.py` | Narrow German command patterns; other text goes to dialogue |
 | `hue.py`, `hue_setup.py` | Local Hue v2 commands, pairing and certificate pinning |
+| `timers.py`, `routines.py`, `games.py` | In-memory reminders, optional routines and Hue/cube reaction game |
+| `audio_input.py`, `audio_select.py` | Input selection and interactive launcher menu |
 | `weather.py`, `local_info.py`, `settings.py` | Open-Meteo queries, local date/time and optional configuration |
 | `sdk_robot.py`, `sdk_worker.py` | Process bridge, SDK actions, camera, faces, battery, and movement |
 | `robot.py` | Console adapter and experimental direct PyCozmo route |
@@ -42,6 +44,8 @@ During monitored SDK speech and movement, Vosk listens locally for “Stopp” a
 
 The SDK worker watches the pickup and falling flags, stops an active controlled movement on pickup, and queues at most one reaction per hold with a short cooldown. While waiting for the wake phrase, the main process polls this event without stopping microphone capture; SDK requests are serialized to keep responses matched. The reaction uses face and speech with body, head, and lift animation tracks disabled; repeated pickup sensor edges do not cancel that motor-free response, while an explicit interruption still does. A pickup during another operation can be handled after that operation. Idle actions, including a sleep animation after a longer quiet period, can be interrupted by the wake phrase.
 
+While wake-word listening is active, the SDK worker also examines robot-state acceleration updates from Cozmo's head for sudden changes after a stationary settling period. The monitor has a short arming lease, safety gates and a cooldown, and clears stale events; it is not a touch sensor and can miss or misclassify disturbances. A possible nudge stops native Freeplay before an interruptible, motor-free spoken reaction. The threshold requires physical calibration.
+
 During wake-word listening, exploration enables the SDK's autonomous Freeplay chooser as well as native environmental reaction triggers. The worker stops both before listening feedback or another SDK action, on stop, pickup, shutdown or after roughly 60 seconds for a battery check; the next waiting period may start them again. A background check stops Freeplay and the motors if the robot is on the charger, picked up, falling, detects a cliff, or has low or unknown battery voltage. Carrying a cube is allowed during Freeplay. Without Freeplay, the existing scheduled idle actions and face reaction remain available. The app and firmware decide which native behaviors actually run; handoff, physical behavior and wake recognition still require hardware testing.
 
 The explicitly selected `--eingabe automatisch` mode does not use a wake word: detected ambient speech is sent for transcription. The normal start scripts use `--eingabe aktivierung` instead.
@@ -51,6 +55,8 @@ The dialogue sends text and up to six conversation turns to the Responses API wi
 An additional Responses API request classifies some directly addressed movement phrases that did not match a local command. Its structured output is checked against a local allowlist and limited to three fixed-size actions. A sequence stops after an interruption or any step not explicitly confirmed successful by the SDK worker. Unclear, negated, conditional, or quantified phrases fail closed; model interpretation can still be wrong.
 
 Hue, weather and local clock intents are handled before movement interpretation and the general dialogue. Hue actions require an unambiguous exact target, limited intent and a valid CLIP v2 confirmation. Hue pairing is explicit, pins the initially accepted bridge certificate, and stores the application key in an owner-only Git-ignored file; neither key nor Hue inventory is sent to OpenAI. Open-Meteo receives the location and coordinates only for weather queries. Clock and date are local.
+
+The launcher can select an input device for the process without changing macOS settings. Timers use a monotonic clock and are checked by the main loop, including while waiting for the wake word; ongoing speech, network requests and active speech capture can delay announcements. Optional Hue alerts target one already-on light and do not change its power state. The reaction game polls the SDK cube tap timestamp during an interruptible wait. The playful inner voice uses local bounded comments and a cooldown; it is not a separate AI request.
 
 ## Faces, battery, and motors
 

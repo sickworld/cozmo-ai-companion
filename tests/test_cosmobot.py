@@ -1337,6 +1337,17 @@ class ConversationTests(unittest.TestCase):
         robot.say.assert_not_called()
         conversation.reply.assert_not_called()
 
+    def test_failed_high_five_celebration_is_logged_but_spoken_naturally(self):
+        technical = "Ich habe eine Gabelbewegung erkannt, aber die High-Five-Animation hat nicht geklappt."
+        robot = SimpleNamespace(move=Mock(return_value=technical), say=Mock(), last_move_succeeded=False,
+                                last_move_interrupted=False)
+        with patch("builtins.input", side_effect=["Fistbump", "/ende"]), \
+             patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
+             patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(main(["--roboter", "sdk"]), 0)
+        self.assertIn("Bewegung: " + technical, output.getvalue())
+        robot.say.assert_called_once_with("Yeah, Fist Bump! Meinen Jubeltanz übe ich noch.")
+
     def test_completed_user_movement_looks_back_and_failed_motion_does_not(self):
         calls = []
 
@@ -1357,6 +1368,7 @@ class ConversationTests(unittest.TestCase):
                 calls.append(("say", text))
 
         with patch("builtins.input", side_effect=["fahr nach links", "fahr vor", "/ende"]), \
+             patch("cosmobot.personality.Personality.conscience", return_value=None), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(Robot())), \
              patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--roboter", "sdk"]), 0)
@@ -1437,6 +1449,7 @@ class ConversationTests(unittest.TestCase):
         response = SimpleNamespace(output_text='{"intent":"execute","actions":["forward_left","right"]}')
         conversation = SimpleNamespace(client=SimpleNamespace(responses=SimpleNamespace(create=Mock(return_value=response))), model="test")
         with patch("builtins.input", side_effect=["Fahr ein bisschen nach links und dreh dich dann nach rechts", "/ende"]), \
+             patch("cosmobot.personality.Personality.conscience", return_value=None), \
              patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(Robot())), \
              patch("sys.stdout", new_callable=io.StringIO):
@@ -1463,6 +1476,7 @@ class ConversationTests(unittest.TestCase):
         conversation = SimpleNamespace(client=SimpleNamespace(responses=SimpleNamespace(create=Mock(return_value=response))),
                                        model="test-model", reply=Mock(side_effect=AssertionError("must not answer instead of moving")))
         with patch("builtins.input", side_effect=["Fahr ein bisschen vor und dreh dich dann nach rechts", "/ende"]), \
+             patch("cosmobot.personality.Personality.conscience", return_value=None), \
              patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(Robot())), \
              patch("sys.stdout", new_callable=io.StringIO) as output:
@@ -2461,7 +2475,7 @@ class ConversationTests(unittest.TestCase):
         listener.model = object()
         callbacks = []
         with listener.listen(12, on_wake=lambda: callbacks.append("wake")) as result, wave.open(result, "rb") as recording:
-            self.assertEqual(recording.readframes(recording.getnframes()), speech + speech + silence * 8)
+            self.assertEqual(recording.readframes(recording.getnframes()), speech + speech + silence * 12)
         self.assertEqual(callbacks, ["wake"])
 
 

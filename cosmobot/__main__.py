@@ -12,16 +12,20 @@ import time
 
 from .conversation import DemoConversation, openai_conversation
 from .commands import capability_command, enrollment_name_reply
-from .hue import handle_hue, hue_intent
+from .games import game_intent, run_game
+from .hue import flash_light, handle_hue, handle_scene, hue_intent, scene_intent
 from .local_info import local_info
 from .movement import movement_command
 from .memory import Memory
 from .motion_intent import interpret_motion, needs_motion_model
 from .personality import Personality
 from .robot import ConsoleRobot, connect_robot
+from .routines import routine_intent, run_routine
 from .sdk_robot import connect_sdk
+from .settings import setting
+from .timers import TimerDue, Timers, timer_intent, timer_message
 from .voice import NoSpeechDetected, transcribe, transcribe_recording
-from .weather import handle_weather, weather_intent
+from .weather import air_intent, handle_air, handle_weather, weather_intent
 from .wakeword import ExplorationStopped, IdleTick, PersonDetected, PickupDetected, WakeListener, strip_wake
 
 IDLE_ACTION_LABELS = {
@@ -57,6 +61,10 @@ RETURNABLE_MOVEMENTS = {
 
 class FreeplayTick(Exception):
     """Freeplay listening reached its periodic battery check."""
+
+
+class NudgeDetected(Exception):
+    """A possible nudge occurred while waiting for the wake phrase."""
 
 
 def return_angle_for(actions):
@@ -168,7 +176,7 @@ def react_to_interrupted_speech(robot, reason):
         print("Unterbrechungsgesicht konnte nicht angezeigt werden.", flush=True)
 
 
-def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, planned_action=None, pause_seconds=None):
+def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, planned_action=None, pause_seconds=None, on_wait_check=None):
     """Show feedback without blocking the microphone stream."""
     thread = None
     errors = []
@@ -202,6 +210,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
             if hasattr(robot, "watch_faces"):
                 robot.watch_faces(idling and not freeplay_started)
+            if hasattr(robot, "watch_nudges"):
+                robot.watch_nudges(idling)
             def poll():
                 while not poll_stop.wait(0.5):
                     try:
@@ -213,12 +223,18 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
             def check_pickup():
                 if robot.take_pickup_event() and idling:
                     raise PickupDetected()
+                if idling and hasattr(robot, "take_nudge_event") and robot.take_nudge_event():
+                    raise NudgeDetected()
                 if idling and not freeplay_started and hasattr(robot, "take_face_event") and robot.take_face_event():
                     raise PersonDetected()
+                if on_wait_check:
+                    on_wait_check()
 
             poll_thread = threading.Thread(target=poll, daemon=True)
             poll_thread.start()
             options["on_idle_check"] = check_pickup
+        elif on_wait_check:
+            options["on_idle_check"] = on_wait_check
         if pause_seconds is not None:
             options["stop_exploration"] = True
             print(f"Leerlauf: Kurze Pause; erneuter Start frühestens in {math.ceil(pause_seconds)} Sekunden.", flush=True)
@@ -249,6 +265,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
                 print("Hochhebeerkennung konnte nicht rechtzeitig beendet werden.", file=sys.stderr, flush=True)
         if hasattr(robot, "watch_faces"):
             robot.watch_faces(False)
+        if hasattr(robot, "watch_nudges"):
+            robot.watch_nudges(False)
         if thread:
             thread.join()
         try:
@@ -308,6 +326,7 @@ def main(argv=None):
             quiet_intervals = 0
             personality = Personality()
             battery_tracker = BatteryTracker()
+            timers = Timers()
             if automatic:
                 print("Bereit. Sag 'Hallo Cozmo'. Mit Ctrl+C beenden." if listener else
                       "Bereit. Ich höre automatisch zu. Mit Ctrl+C beenden.", flush=True)
@@ -320,6 +339,7 @@ def main(argv=None):
             while True:
                 in_resume_pause = False
                 try:
+                    timers.check()
                     if listener and hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
                         robot.poll_pickup()
                         if robot.take_pickup_event() and idle_enabled:
@@ -330,6 +350,8 @@ def main(argv=None):
                             recording_options = {"announce": False, "wait_seconds": 12}
                             if hasattr(robot, "listening_cue"):
                                 recording_options["ready_cue"] = robot.listening_cue
+                            if timers.items:
+                                recording_options["on_wait_check"] = timers.check
                             text = transcribe(conversation.client, args.dauer, **recording_options)
                         if text:
                             print(f"Du: {text}", flush=True)
@@ -348,6 +370,8 @@ def main(argv=None):
                         listen_options = {"exploring": exploring and not in_resume_pause, "idling": idle_enabled and not in_resume_pause, "planned_action": planned_action}
                         if in_resume_pause:
                             listen_options["pause_seconds"] = pause_remaining
+                        if timers.items:
+                            listen_options["on_wait_check"] = timers.check
                         with listen_for_wake(listener, robot, args.dauer, **listen_options) as recording:
                             print("Aktivierung: Spracherkennung startet …", flush=True)
                             text, elapsed, acknowledged, ack_interrupted = transcribe_wake(conversation.client, recording, robot)
@@ -400,9 +424,15 @@ def main(argv=None):
                         personality.conversation()
                     memory_answer = memory.handle(text)
                     capability, value = capability_command(text)
-                    hue_request = hue_intent(text) if not movement and memory_answer is None and capability is None else None
-                    weather_request = weather_intent(text) if not movement and memory_answer is None and capability is None and hue_request is None else None
-                    local_answer = local_info(text) if not movement and memory_answer is None and capability is None and hue_request is None and weather_request is None else None
+                    timer_request = timer_intent(text) if not movement and memory_answer is None and capability is None else None
+                    available = not movement and memory_answer is None and capability is None and timer_request is None
+                    game_request = game_intent(text) if available else None
+                    routine_request = routine_intent(text) if available and game_request is None else None
+                    scene_request = scene_intent(text) if available and game_request is None and routine_request is None else None
+                    air_request = air_intent(text) if available and game_request is None and routine_request is None and scene_request is None else None
+                    hue_request = hue_intent(text) if available and game_request is None and routine_request is None and scene_request is None and air_request is None else None
+                    weather_request = weather_intent(text) if available and game_request is None and routine_request is None and scene_request is None and air_request is None and hue_request is None else None
+                    local_answer = local_info(text) if available and game_request is None and routine_request is None and scene_request is None and air_request is None and hue_request is None and weather_request is None else None
                     wants_joke = joke_requested(text, previous_joke)
                     previous_joke = False
                     already_spoken = False
@@ -410,6 +440,7 @@ def main(argv=None):
                     speech_expression = None
                     action_interrupted = False
                     action_interruption_reason = None
+                    conscience_action = None
                     if pending_enrollment_until and time.monotonic() <= pending_enrollment_until:
                         if capability is None and not movement and memory_answer is None:
                             name = enrollment_name_reply(text)
@@ -419,7 +450,7 @@ def main(argv=None):
                     planned_actions = None
                     movement_succeeded = False
                     clarify_motion = False
-                    if (not movement and memory_answer is None and capability is None and hue_request is None and weather_request is None and local_answer is None and not pending_enrollment_until
+                    if (not movement and memory_answer is None and capability is None and timer_request is None and game_request is None and routine_request is None and scene_request is None and air_request is None and hue_request is None and weather_request is None and local_answer is None and not pending_enrollment_until
                             and hasattr(robot, "move") and hasattr(conversation, "client") and hasattr(conversation, "model")):
                         try:
                             if needs_motion_model(text):
@@ -436,9 +467,33 @@ def main(argv=None):
                             clarify_motion = True
                     if memory_answer is not None:
                         answer = memory_answer
+                    elif timer_request is not None:
+                        answer = timers.handle(timer_request)
+                        if timer_request['action'] == 'start' and answer.startswith('Okay, ich erinnere dich'):
+                            conscience_action = 'timer'
+                    elif game_request is not None:
+                        print("Lichtspiel: Runde wird vorbereitet …", flush=True)
+                        result = run_game(robot, game_request['name'])
+                        action_interrupted = bool(result.get('interrupted'))
+                        action_interruption_reason = result.get('interrupt_reason')
+                        already_spoken = action_interrupted
+                        answer = result.get('message') or 'Das Lichtspiel wurde beendet.'
+                    elif routine_request is not None:
+                        print("Routine: Anfrage wird bearbeitet …", flush=True)
+                        answer = run_routine(routine_request)
+                    elif scene_request is not None:
+                        print("Hue: Szene wird geprüft …", flush=True)
+                        answer = handle_scene(text, scene_request)
+                    elif air_request is not None:
+                        print("Luftqualität: Daten werden abgerufen …", flush=True)
+                        answer = handle_air(air_request)
                     elif hue_request is not None:
                         print("Hue: Anfrage wird bearbeitet …", flush=True)
                         answer = handle_hue(text, hue_request)
+                        print("Hue: " + answer, flush=True)
+                        if answer.startswith('Die Hue Bridge hat den Befehl für ') and answer.endswith(' angenommen.'):
+                            conscience_action = {'on': 'light_on', 'off': 'light_off'}.get(hue_request[0])
+                        answer = personality.hue(hue_request, answer)
                     elif weather_request is not None:
                         print("Wetter: Daten werden abgerufen …", flush=True)
                         answer = handle_weather(weather_request)
@@ -469,6 +524,7 @@ def main(argv=None):
                             if movement == "highfive" and movement_succeeded:
                                 already_spoken = True
                             answer = personality.movement(movement, answer, getattr(robot, "last_move_interrupted", False))
+                            answer = personality.friendly_movement(movement, answer)
                     elif capability == "explore_on":
                         if listener and hasattr(robot, "explore_step"):
                             resume_until = 0.0
@@ -558,6 +614,13 @@ def main(argv=None):
                             action_interrupted = True
                             action_interruption_reason = look_result.get("interrupt_reason")
                             answer = "Angehalten."
+                    if movement_succeeded and not action_interrupted and not getattr(robot, "last_move_interrupted", False) and not already_spoken:
+                        conscience_action = 'move'
+                    if conscience_action:
+                        aside = personality.conscience(conscience_action)
+                        if aside:
+                            print("Gewissen: " + aside, flush=True)
+                            answer += " " + aside
                     stopped_move = bool(movement and (action_interrupted or getattr(robot, "last_move_interrupted", False)))
                     stopped_move_reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else None)
                     say_answer = getattr(robot, "say_acknowledgement", robot.say) if stopped_move else robot.say
@@ -624,6 +687,31 @@ def main(argv=None):
                             followup = wake_followup or not interrupted
                             if interrupted and not wake_followup:
                                 print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
+                except TimerDue:
+                    reminder = timers.pop_due()
+                    followup = False
+                    if reminder is not None:
+                        print("Timer: Erinnerung fällig.", flush=True)
+                        timer_light = setting('COSMOBOT_TIMER_LIGHT')
+                        if timer_light:
+                            _, message = flash_light(timer_light)
+                            print("Timer: " + message, flush=True)
+                        if robot.say(timer_message(reminder)):
+                            reason = getattr(robot, "last_speech_interrupt_reason", None)
+                            react_to_interrupted_speech(robot, reason)
+                            if reason == "wake" and listener:
+                                search_interruption = acknowledge_interrupted_action(robot)
+                                followup = search_interruption is None
+                                if search_interruption == "stop":
+                                    pause_autonomy()
+                                elif search_interruption and search_interruption != "pickup":
+                                    exploring = False
+                                    idle_enabled = False
+                            elif reason == "stop":
+                                pause_autonomy()
+                            elif reason != "pickup":
+                                exploring = False
+                                idle_enabled = False
                 except FreeplayTick:
                     battery = robot.capability("battery")
                     battery_tracker.log(battery)
@@ -699,13 +787,15 @@ def main(argv=None):
                                 print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Leerlaufaktionen beendet.", flush=True)
                         else:
                             print(f"{prefix}: {result.get('message') or 'Aktion abgeschlossen.'}", flush=True)
-                except PersonDetected:
+                except (PersonDetected, NudgeDetected) as event:
                     quiet_intervals = 0
-                    print("Person erkannt: Cozmo freut sich …", flush=True)
-                    result = robot.idle_step("happy")
+                    nudge = isinstance(event, NudgeDetected)
+                    label = "Schubs" if nudge else "Person erkannt"
+                    print("Möglicher Schubs erkannt: Cozmo reagiert …" if nudge else "Person erkannt: Cozmo freut sich …", flush=True)
+                    result = robot.idle_step("nudge" if nudge else "happy")
                     reason = result.get("interrupt_reason")
                     if reason == "wake":
-                        print("Person erkannt: Aktivierungswort erkannt; Reaktion unterbrochen.", flush=True)
+                        print(f"{label}: Aktivierungswort erkannt; Reaktion unterbrochen.", flush=True)
                         search_interruption = acknowledge_interrupted_action(robot)
                         followup = search_interruption is None
                         if search_interruption == "stop":
@@ -719,11 +809,11 @@ def main(argv=None):
                         elif reason != "pickup":
                             exploring = False
                             idle_enabled = False
-                        print("Person erkannt: Reaktion unterbrochen.", flush=True)
+                        print(f"{label}: Reaktion unterbrochen.", flush=True)
                     elif result.get("failed"):
-                        print("Person erkannt: Reaktion fehlgeschlagen.", flush=True)
+                        print(f"{label}: Reaktion fehlgeschlagen.", flush=True)
                     else:
-                        print("Person erkannt: Reaktion abgeschlossen.", flush=True)
+                        print(f"{label}: Reaktion abgeschlossen.", flush=True)
                 except PickupDetected:
                     idle_intervals = 0
                     quiet_intervals = 0

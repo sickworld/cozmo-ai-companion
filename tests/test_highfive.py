@@ -1,4 +1,5 @@
 import unittest
+import io
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -54,6 +55,33 @@ class HighFiveTests(unittest.TestCase):
         result, calls = self.run_high_five([0.5] * 100)
         self.assertIn("noch einmal", result)
         self.assertEqual([call[0] for call in calls], ["request", "lower"])
+
+    def test_failed_celebration_is_logged_and_lift_is_lowered(self):
+        calls = []
+        success = SimpleNamespace(is_running=False, has_failed=False)
+        failed = SimpleNamespace(is_running=False, has_failed=True, failure_reason="tracks_locked")
+        robot = SimpleNamespace(is_on_charger=False, is_picked_up=False, is_falling=False,
+                                is_cliff_detected=False, is_carrying_block=False, battery_voltage=3.9,
+                                lift_ratio=0.5)
+        def animate(trigger, **kwargs):
+            calls.append(trigger)
+            if trigger == "request":
+                robot.lift_ratio = 0.6
+                return success
+            return failed
+        robot.play_anim_trigger = animate
+        robot.set_lift_height = lambda *args, **kwargs: (calls.append("lower"), success)[1]
+        positions = iter([0.5, 0.6])
+        class Robot:
+            def __getattr__(self, name):
+                return next(positions) if name == "lift_ratio" else getattr(robot, name)
+        anim = SimpleNamespace(Triggers=SimpleNamespace(FistBumpRequestOnce="request", FistBumpSuccess="success"))
+        with patch.dict("sys.modules", {"cozmo": SimpleNamespace(anim=anim), "cozmo.anim": anim}), \
+             patch("sys.stderr", new_callable=io.StringIO) as log:
+            result = high_five(Robot(), MotionControl())
+        self.assertIn("Gabelbewegung erkannt", result)
+        self.assertEqual(calls, ["request", "success", "lower"])
+        self.assertIn("Erfolgsanimation vom SDK als fehlgeschlagen gemeldet (tracks_locked)", log.getvalue())
 
     def test_unsafe_robot_skips_all_actions(self):
         result, calls = self.run_high_five([], unsafe=True)

@@ -48,6 +48,28 @@ class PersonalityTests(unittest.TestCase):
         self.assertIn("Elektronen-Snack", warning)
         self.assertEqual(self.personality.battery_warning(), "Mein Akku ist niedrig. Ich sollte bald auf meine Ladestation.")
 
+    def test_hue_acknowledgements_are_playful_only_for_accepted_commands(self):
+        accepted = "Die Hue Bridge hat den Befehl für Büro angenommen."
+        self.assertIn("Büro", self.personality.hue(("on", None), accepted))
+        error = "Die Hue Bridge ist nicht erreichbar."
+        self.assertEqual(error, self.personality.hue(("on", None), error))
+
+    def test_fist_bump_speech_is_warm_but_preserves_the_outcome(self):
+        technical = "Ich habe eine Gabelbewegung erkannt, aber die High-Five-Animation hat nicht geklappt."
+        self.assertEqual(self.personality.friendly_movement("highfive", technical),
+                         "Yeah, Fist Bump! Meinen Jubeltanz übe ich noch.")
+        blocked = "High Five angehalten: Bitte stell mich sicher ab."
+        self.assertEqual(self.personality.friendly_movement("highfive", blocked), blocked)
+        self.assertEqual(self.personality.friendly_movement("forward", technical), technical)
+
+    def test_conscience_is_contextual_and_has_its_own_cooldown(self):
+        self.assertIn("Gewissen", self.personality.conscience("light_on"))
+        self.assertIsNone(self.personality.conscience("timer"))
+        self.now += 120
+        self.assertIn("Zeit", self.personality.conscience("timer"))
+        self.now += 120
+        self.assertIsNone(self.personality.conscience("unknown"))
+
 
 if __name__ == "__main__":
     unittest.main()

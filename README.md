@@ -13,7 +13,7 @@ After the one-time [setup](#setup-on-macos):
 Native autonomous Freeplay is enabled by default in SDK wake-word mode once Cozmo is safely off its charger. Put Cozmo on a clear, level surface away from edges and obstacles and stay nearby. `Stopp` ends the current action and pauses autonomy for at least eight seconds; `Sei ruhig` disables autonomous actions until explicitly re-enabled.
 
 1. Place Cozmo on its powered charger, connect the iPhone or iPad to Cozmo's Wi-Fi and to the Mac via USB, and enable SDK mode in the Cozmo app.
-2. Leave the app open and run `./start.sh` from the project directory.
+2. Leave the app open and run `./start.sh` from the project directory. Choose an input microphone from the displayed list, or press Enter for the macOS default.
 3. Say **“Hey Cozmo”** and speak near the selected Mac microphone. Press **Ctrl+C** to exit.
 
 See [command examples](#german-command-examples), [privacy](#privacy-and-data-handling), or [troubleshooting](docs/TROUBLESHOOTING.md).
@@ -84,11 +84,17 @@ COSMOBOT_WEATHER_LOCATION=Berlin, Deutschland
 
 If the location is ambiguous, repeat the question with a region or country. Daily values are forecasts; the maximum hourly precipitation probability is not the chance of any rain during the entire day. Weather data: [Open-Meteo](https://open-meteo.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); temperatures are rounded and weather codes translated. The free API is for [non-commercial use](https://open-meteo.com/en/terms). `Wie spät ist es?` and `Welcher Tag ist heute?` use the Mac's local time without a network request.
 
+More German commands include `Welche Szenen habe ich?`, `Aktiviere Szene Lesen im Büro`, `Ist das Licht im Wohnzimmer an?`, `Welche Lichter sind an?`, and `Wie ist die Luftqualität in Berlin, Deutschland?`. Air quality is current modeled outdoor data, not an indoor measurement; UV and air quality data come from Open-Meteo and CAMS. Hue command acknowledgements include playful phrases; the terminal retains the bridge's technical response. Cozmo's playful inner voice occasionally comments on successful actions, with a cooldown.
+
+Try `Stell einen Timer auf fünf Minuten` or `Erinnere mich in zehn Minuten an die Pizza`. Timers are kept in memory while the app runs and announced when the current operation finishes; in text mode, submit a line to let the app check them. `Stopp den Timer` after the wake phrase cancels all timers. Optionally set `COSMOBOT_TIMER_LIGHT=Arbeitszimmer` in `.env` to request a brief alert from exactly one already-on Hue light that supports it; the light is never turned on for an alert.
+
+`Guten Morgen` and `Gute Nacht` greet you; optional exact, unique Hue scene names can be configured with `COSMOBOT_MORNING_SCENE` and `COSMOBOT_NIGHT_SCENE` in `.env`. Morning weather requires a configured default location. `Starte das Lichtspiel mit der Lampe Arbeitszimmer` starts a single reaction round with a connected Cozmo cube and the named, already-on compatible Hue light; stop can interrupt the waiting phases. The new smart features and light game still need testing together with robot hardware.
+
 ## Conversation and microphone
 
 If you say only the wake phrase, Cozmo replies “Ja?” and, in SDK mode, plays a short rising two-note cue once the microphone is open for your question. **Speak after the cue ends.** If Cozmo cannot play it, the Mac attempts a fallback tone. `Hörsignal:` logs which cue was played. The same cue marks the follow-up window of up to twelve seconds after each answer. After a longer pause, or after a recognized “Stopp”, it waits for a new wake phrase. Press Ctrl+C to exit. The revised cue still needs hardware testing.
 
-Wake recording ends after roughly 0.8 seconds of silence. This makes wake-only replies quicker but can cut off a question if you pause longer after the wake phrase.
+Wake recording ends after roughly 1.2 seconds of silence. Longer pauses can still cut off a question after the wake phrase.
 
 When local recognition suggests the wake phrase was spoken alone, Cozmo says “Ja?” while the complete recording is transcribed online. The full audio is still transcribed if the local guess was wrong, so an attached question is retained. The tone is played while the microphone is already open; cue audio is drained before speech detection starts. The tone and timing still need hardware testing.
 
@@ -96,7 +102,7 @@ During an AI answer, Cozmo can gesture with its head and lift while speaking. Th
 
 When interrupted while speaking by `Stopp` or the wake phrase, Cozmo can briefly show an annoyed expression on its display without moving its motors. The face action finishes before Cozmo speaks again. The terminal reports when the interruption microphone opens and when a stop or wake word is recognized. This handoff still needs hardware testing.
 
-CosmoBot prefers the built-in MacBook microphone when available and prints the chosen input at startup without changing the macOS system setting. Otherwise it uses the system input. Set `COSMOBOT_MIC_DEVICE=system ./start.sh` to explicitly use the system input, or set the variable to a device name or index. Cozmo itself has no microphone; speak within range of the selected Mac microphone.
+The start scripts ask which microphone to use; Enter selects the current macOS system input, or choose a listed device number (such as your Jabra). The selected input is logged and macOS settings are unchanged. Set `COSMOBOT_MIC_DEVICE=system ./start.sh`, or set the variable to a device name or index, to skip the prompt. Noninteractive starts also use the system input unless overridden. Restart the script to choose another input; an already-open stream does not automatically follow a device change.
 
 Brief input overflows while waiting are reported and recovered from, though some speech may be lost. If an overflow interrupts an utterance, the bot asks you to repeat it. For repeated overflows, check the selected input and system load. Input latency depends on the device and can delay recognition of “Stopp”.
 

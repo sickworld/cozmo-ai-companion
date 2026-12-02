@@ -191,6 +191,34 @@ class WeatherTests(unittest.TestCase):
             find_location('Berlin', geo)
         self.assertEqual(find_location('Berlin, Deutschland', geo)['country_code'], 'DE')
 
+    def test_compound_place_accepts_unique_first_part_but_does_not_guess_ambiguously(self):
+        place = {'name': 'Korntal-Münchingen', 'country': 'Deutschland', 'latitude': 48.83, 'longitude': 9.12}
+        def geo(url, params):
+            return {'results': [place]}
+        self.assertEqual(find_location('Korntal', geo)['name'], 'Korntal-Münchingen')
+        other = dict(place, name='Korntal-Anderswo')
+        with self.assertRaisesRegex(Exception, 'mehrfach'):
+            find_location('Korntal', lambda url, params: {'results': [place, other]})
+        exact = dict(place, name='Korntal')
+        self.assertEqual(find_location('Korntal', lambda url, params: {'results': [place, exact]})['name'], 'Korntal')
+
+    def test_configured_spoken_alias_uses_default_place_only_for_exact_alias(self):
+        place = {'name': 'Korntal-Münchingen', 'country': 'Deutschland', 'latitude': 48.83, 'longitude': 9.12}
+        queries = []
+        def get(url, params):
+            if 'geocoding' in url:
+                queries.append(params['name'])
+                return {'results': [place]}
+            return self.get(url, params)
+        with patch.dict(os.environ, {'COSMOBOT_WEATHER_LOCATION_ALIASES': 'Konthal-Münchening|Kornthal-Münchingen'}):
+            answer = handle_weather(weather_intent('Wie ist das Wetter in Konthal-Münchening?'), get=get,
+                                    default_location='Korntal-Münchingen, Deutschland')
+            self.assertIn('Korntal-Münchingen', answer)
+            self.assertEqual(queries, ['Korntal-Münchingen'])
+            handle_weather(weather_intent('Wie ist das Wetter in Berlin?'), get=get,
+                           default_location='Korntal-Münchingen, Deutschland')
+            self.assertEqual(queries[-1], 'berlin')
+
     def test_weather_failure_and_missing_values_are_honest(self):
         def no_data(url, params):
             return self.geo() if 'geocoding' in url else {'current': None}
