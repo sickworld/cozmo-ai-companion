@@ -12,6 +12,8 @@ Ein Sprachdialog für Anki Cozmo: Das Mac-Mikrofon erkennt das Aktivierungswort 
 
 Nach der einmaligen [Einrichtung](#einrichten):
 
+Im SDK-Aktivierungsmodus sind kurze eigenständige Erkundungsfahrten standardmäßig eingeschaltet. Stelle Cozmo auf eine freie, ebene Fläche mit Abstand zu Kanten und Hindernissen und bleib in der Nähe. Mit „Stopp“ oder „Sei ruhig“ kannst du die eigenständigen Aktionen ausschalten.
+
 1. Cozmo auf seine angeschlossene Ladestation stellen.
 2. iPhone oder iPad mit Cozmos WLAN und per USB mit dem Mac verbinden.
 3. Die Cozmo-App öffnen und in den Einstellungen **Enable SDK** auswählen. Die App geöffnet lassen.
@@ -86,7 +88,7 @@ CosmoBot bevorzugt ein eingebautes MacBook-Mikrofon, wenn es verfügbar ist, und
 
 Ein kurzer Mikrofonüberlauf während des Wartens wird mit einem Hinweis abgefangen; dabei können Wörter verloren gehen. Wird eine laufende Sprachaufnahme unterbrochen, bittet CosmoBot um Wiederholung. Bei wiederholten Überläufen prüfe das gewählte Mikrofon und die Systemauslastung. Die tatsächliche Mikrofonlatenz hängt vom Gerät ab und kann die Erkennung von „Stopp“ verzögern.
 
-Während Cozmo spricht oder einen Fahrbefehl ausführt, kannst du „Stopp“ sagen. Danach wartet er wieder auf „Hallo Cozmo“ oder „Hey Cozmo“. Das Mac-Mikrofon lauscht dafür während der Ausgabe und Bewegung; die Erkennung erfolgt lokal. Cozmos eigene Stimme oder Umgebungsgeräusche können sie versehentlich auslösen oder überdecken. Der Bewegungsstopp ist noch nicht mit echter Hardware bestätigt und ersetzt keine Aufsicht.
+Während Cozmo spricht oder einen Fahrbefehl ausführt, kannst du „Stopp“ sagen. Danach wartet er wieder auf „Hallo Cozmo“ oder „Hey Cozmo“. Sagst du stattdessen während einer überwachten Aktion „Hallo Cozmo“, unterbricht er sie, sagt „Ja?“ und sucht dich mit kleinen Drehungen; danach bittet er dich, deine Frage zu wiederholen. Auf der Ladestation, beim Hochheben und bei weiteren unsicheren Zuständen entfällt die Drehung. „Stopp“ kann auch die Suche unterbrechen. Das Mac-Mikrofon lauscht dafür während der Ausgabe und Bewegung; die Erkennung erfolgt lokal. Cozmos eigene Stimme oder Umgebungsgeräusche können sie versehentlich auslösen oder überdecken. Der Bewegungsstopp und die neue Gesichtssuche sind noch nicht mit echter Hardware bestätigt und ersetzen keine Aufsicht.
 
 ### Leerlauf und Persönlichkeit
 
@@ -117,7 +119,7 @@ Bei jedem Start legt CosmoBot zusätzlich eine Logdatei unter `.diagnostics/` an
 
 ### Schimpfen auf Wunsch
 
-„Schimpf mal“ lässt Cozmo mit verärgertem Gesicht spielerisch schimpfen. Nach längerer Wartezeit kann er das gelegentlich auch von selbst tun, zum Beispiel mit „Ach, verflixt noch mal!“ oder „What the fuck?“. Mit „Sag what the fuck“ lässt sich der englische Spruch direkt auslösen. Auch das spontane Schimpfen gehört zu den eigenständigen Aktionen, die sich mit „Sei ruhig“ abschalten lassen.
+„Schimpf mal“ lässt Cozmo mit verärgertem Gesicht spielerisch schimpfen. Nach längerer Wartezeit kann er das gelegentlich auch von selbst tun, zum Beispiel mit „Ach, verflixt noch mal!“ oder „What the fuck?“. Mit „Sag what the fuck“ lässt sich der englische Spruch direkt auslösen. Wenn der Gesichtsausdruck zu lange dauert, wird er abgebrochen und der Spruch trotzdem versucht. Eine fehlgeschlagene Leerlaufaktion wird im Log gemeldet; bei einer Zeitüberschreitung hört Cozmo weiter zu. Auch das spontane Schimpfen gehört zu den eigenständigen Aktionen, die sich mit „Sei ruhig“ abschalten lassen.
 
 ## Bewegung
 
@@ -141,9 +143,11 @@ Im OpenAI-Dialog mit dem SDK können auch freier formulierte Bewegungswünsche w
 
 ### Erkundungsmodus
 
-Im SDK-Modus mit Aktivierungswort startet „Hey Cozmo, erkunde ein bisschen“ einen freiwilligen Erkundungsmodus. Während Gesprächspausen wählt Cozmo eine Erkundungs- oder Leerlaufaktion; die Wartezeit beträgt etwa 30 bis 60 Sekunden für eine Erkundung und 8 bis 16 Sekunden für eine Leerlaufaktion. Bei einer Erkundung dreht er sich ein Stück oder fährt langsam etwa 5 cm. Sieht er ein einzelnes Gesicht, dreht er sich zu ihm; die Gesichtserkennung erfolgt lokal. Bei „Stopp“ oder „Beende den Erkundungsmodus“ endet das Erkunden. Nach einem Neustart ist es wieder ausgeschaltet.
+Im SDK-Modus mit Aktivierungswort ist der Erkundungsmodus beim Start eingeschaltet. Während Gesprächspausen wählt Cozmo nach etwa 8 bis 16 Sekunden eine Erkundungs- oder Leerlaufaktion. Beim Erkunden dreht er sich um etwa 30 Grad, fährt langsam etwa 5 cm vor oder richtet sich zu einem einzelnen sichtbaren Gesicht aus. Er kann wiederholt fahren und dabei seine Position verändern; ein sichtbares Gesicht verhindert die Fahrt nicht. Das Terminal zeigt vor der Wartezeit `Geplant: erkunden` und anschließend, ob er fährt oder sich dreht.
 
-Sprichst du ihn während einer Bewegung mit „Hey Cozmo“ an, hält er an und fragt nach deinem Anliegen; sag die Frage dann noch einmal. Auch bei niedrigem oder unbekanntem Akkustand, erkannter Kante, Hochheben, Fallen, Ladestation oder Bewegungsfehler pausiert der Modus. Er fährt nicht selbst von der Ladestation. Die Stopp- und Aktivierungserkennung kann Sprache überhören. Cozmo erkennt nicht alle Hindernisse: nur auf einer freien, ebenen Fläche mit Abstand zu Kanten und unter Aufsicht ausprobieren. Der Erkundungsmodus ist automatisiert getestet, aber noch nicht mit echter Hardware geprüft.
+„Beende den Erkundungsmodus“ schaltet diese Erkundungsaktionen aus; „Erkunde ein bisschen“ schaltet sie wieder ein. Die Leerlaufaktion „Wippen“ kann auch bei ausgeschaltetem Erkunden noch kurze Kettenbewegungen ausführen. „Stopp“ oder „Sei ruhig“ beendet zusätzlich die anderen eigenständigen Aktionen. „Sei wieder lebendig“ aktiviert die Leerlaufaktionen; das Erkunden wird danach mit „Erkunde ein bisschen“ separat wieder eingeschaltet. Ein Neustart aktiviert das Erkunden erneut.
+
+Auf der Ladestation, beim Hochheben oder Fallen und beim Tragen eines Würfels wird die Erkundung vorübergehend ausgelassen und kann danach wieder stattfinden. Bei niedrigem oder unbekanntem Akkustand, erkannter Kante oder Bewegungsfehler wird das Erkunden angehalten und muss erneut gestartet werden. Er fährt nicht selbst von der Ladestation. Die Stopp- und Aktivierungserkennung kann Sprache überhören. Cozmo erkennt nicht alle Hindernisse: nur auf einer freien, ebenen Fläche mit Abstand zu Kanten und unter Aufsicht ausprobieren. Die automatische Erkundung und die neue Gesichtssuche sind automatisiert getestet, aber noch nicht mit echter Hardware geprüft.
 
 „Hey Cozmo, fahr zur Station“ startet einen Andockversuch. Weitere Befehle sind „fahr zum Dock“, „fahr zur Ladestation“, „geh nach Hause“, „geh schlafen“, „verzieh dich“, „verpiss dich“, „hau ab“ und „lass mich in Ruhe“. Cozmo dreht sich bei der Suche schrittweise höchstens einmal im Kreis und hält an, sobald er die angeschlossene Ladestation erkennt. Sie muss höchstens 50 cm entfernt sein. Halte den Weg frei und bleib dabei. Er richtet sich aus und versucht einmal, rückwärts auf die Kontakte zu fahren. Das kann fehlschlagen; dann bittet er um Hilfe. Ob er sich auf der Station befindet, prüft er über den SDK-Status. Bei Verbindung mit dem SDK fährt er nicht selbstständig von der Ladestation.
 

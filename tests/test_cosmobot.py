@@ -1559,7 +1559,8 @@ class ConversationTests(unittest.TestCase):
                                 world=SimpleNamespace(visible_faces=[face]),
                                 turn_towards_face=lambda target: (calls.append(target), action)[1])
         util = SimpleNamespace(degrees=lambda n: n, distance_mm=lambda n: n, speed_mmps=lambda n: n)
-        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}):
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(util=util), "cozmo.util": util}), \
+             patch("cosmobot.sdk_worker.random.choice", return_value="look"):
             self.assertFalse(explore_step(robot, MotionControl())["paused"])
             self.assertEqual(calls, [face])
             for voltage, on_charger in ((3.4, False), (None, False), (3.8, True)):

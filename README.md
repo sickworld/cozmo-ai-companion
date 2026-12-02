@@ -10,6 +10,8 @@ CosmoBot connects an Anki Cozmo to a Mac and OpenAI for German voice conversatio
 
 After the one-time [setup](#setup-on-macos):
 
+Short autonomous exploration movements are enabled by default in SDK wake-word mode. Put Cozmo on a clear, level surface away from edges and obstacles and stay nearby. Say `Stopp` or `Sei ruhig` to disable autonomous actions.
+
 1. Place Cozmo on its powered charger, connect the iPhone or iPad to Cozmo's Wi-Fi and to the Mac via USB, and enable SDK mode in the Cozmo app.
 2. Leave the app open and run `./start.sh` from the project directory.
 3. Say **“Hey Cozmo”** and speak near the selected Mac microphone. Press **Ctrl+C** to exit.
@@ -74,7 +76,7 @@ CosmoBot prefers the built-in MacBook microphone when available and prints the c
 
 Brief input overflows while waiting are reported and recovered from, though some speech may be lost. If an overflow interrupts an utterance, the bot asks you to repeat it. For repeated overflows, check the selected input and system load. Input latency depends on the device and can delay recognition of “Stopp”.
 
-During speech and explicit driving commands, say **“Stopp”** to request an interruption. This uses the Mac microphone and local Vosk recognition. It can miss a word or react to robot speech or noise; supervise the robot and do not rely on voice recognition as a safety stop.
+During speech and explicit driving commands, say **“Stopp”** to request an interruption. Saying the wake phrase during a monitored action interrupts it; Cozmo says `Ja?`, searches a small arc for a face when safe, then asks you to repeat your request. `Stopp` can interrupt that search. This uses the Mac microphone and local Vosk recognition. It can miss a word or react to robot speech or noise; supervise the robot and do not rely on voice recognition as a safety stop. Hardware testing is still needed for the search.
 
 For a push-to-talk session instead, run `.venv/bin/python -m cosmobot --ki openai --roboter sdk --eingabe sprache` and press Enter before each recording. Type `/ende` to exit.
 
@@ -112,7 +114,9 @@ After a successfully completed user-requested drive or turn, Cozmo tries to face
 
 Before a normal answer, Cozmo attempts to orient toward one visible face. This is a one-time orientation, not continuous tracking; it does not turn while on the charger or when picked up, falling, or detecting a cliff. Off the charger, it raises its head while listening. The charger search turns in steps up to one full circle; the station must be visible to its camera and within 50 cm. Dance and beatbox have been tested successfully with Cozmo. Use a clear, level surface, stay nearby, and keep the charger connected to power.
 
-In SDK wake-word mode, `Hey Cozmo, erkunde ein bisschen` enables exploration. During quiet periods, Cozmo chooses an exploration or idle action, waiting roughly 30–60 seconds for exploration and 8–16 seconds for an idle action. During exploration it turns or drives about 5 cm and turns towards one visible face. Say `Stopp` or `Beende den Erkundungsmodus` to disable it. Saying the wake word during an action interrupts it and Cozmo asks you to repeat your request. Exploration pauses on low or unknown battery, charger, pickup, falling, detected cliff, or movement failure, and is off after restart. Voice recognition and obstacle detection are not guaranteed: use a clear, level surface and supervise the robot. Automated tests cover the mode, but hardware testing remains outstanding.
+In SDK wake-word mode, exploration is enabled at startup. During quiet periods, Cozmo chooses an exploration or idle action after roughly 8–16 seconds. An exploration action turns about 30 degrees, drives forward about 5 cm or faces one visible person; it can drive repeatedly and change position, including when a face is visible. The log shows `Geplant: erkunden` beforehand and the chosen drive or turn when it starts.
+
+`Beende den Erkundungsmodus` disables exploration; `Erkunde ein bisschen` re-enables it. The separate idle rocking action can still move the wheels with exploration disabled. `Stopp` or `Sei ruhig` also disables the other autonomous actions. `Sei wieder lebendig` restores idle actions; re-enable exploration separately. A restart enables exploration again. Actions are temporarily skipped on the charger, when picked up or falling, or while carrying a cube. Low or unknown battery, a detected cliff, or a movement failure stops exploration until re-enabled. Voice recognition and obstacle detection are not guaranteed: use a clear, level surface and supervise the robot. Automated tests cover the mode, but hardware testing remains outstanding.
 
 After a request such as `Erzähl mir einen Witz`, Cozmo pauses briefly and says “Ha, ha, ha!” in its voice after the AI-generated joke. `Noch einen` asks for another; laughter is skipped if the answer or pause is interrupted.
 
@@ -145,7 +149,7 @@ Each start also creates a private, Git-ignored log file under `.diagnostics/` an
 
 ### Grumbling and other remarks
 
-`Schimpf mal` makes Cozmo show a frustrated expression and say a complaint, which may include “What the fuck?”. `Sag what the fuck` triggers that phrase directly. After a longer wait Cozmo may also grumble on its own; `Sei ruhig` disables spontaneous grumbling along with the other idle actions.
+`Schimpf mal` makes Cozmo show a frustrated expression and say a complaint, which may include “What the fuck?”. `Sag what the fuck` triggers that phrase directly. After a longer wait Cozmo may also grumble on its own; `Sei ruhig` disables spontaneous grumbling along with the other idle actions. If the facial animation times out, it is aborted and Cozmo still attempts the spoken complaint. Idle timeouts are logged and the conversation continues.
 
 Cozmo may also greet a locally recognized face, comment after several successful movements or a failed movement, or say something after a long wait. These remarks are random; reactions to faces, movement, and battery warnings share a three-minute cooldown. Battery and movement failure messages remain part of the reply.
 
