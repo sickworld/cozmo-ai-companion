@@ -30,6 +30,58 @@ class WakeFeedbackTests(unittest.TestCase):
         self.assertIn("Signalspitze 1000, lokale Textfragmente erkannt: ja", output.getvalue())
         self.assertIn("Signalspitze 0, lokale Textfragmente erkannt: nein", output.getvalue())
 
+    def test_speech_monitor_detects_stop_with_keyword_decoder_when_general_misses_it(self):
+        class Stream:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def read(self, size):
+                return b"\x00\x00" * size, False
+
+        general = SimpleNamespace(AcceptWaveform=lambda block: False, PartialResult=lambda: '{"partial":""}')
+        targeted = SimpleNamespace(AcceptWaveform=lambda block: False,
+                                   PartialResult=lambda: '{"partial":"[unk] stopp"}')
+        factory = Mock(side_effect=[general, targeted])
+        listener = WakeListener.__new__(WakeListener)
+        listener.sounddevice = SimpleNamespace(RawInputStream=Stream)
+        listener.vosk = SimpleNamespace(KaldiRecognizer=factory)
+        listener.model = object()
+        heard = []
+        with patch("sys.stdout", new_callable=io.StringIO):
+            listener.listen_for_exploration_interrupt(threading.Event(), heard.append)
+        self.assertEqual(heard, ["stop"])
+        self.assertEqual(json.loads(factory.call_args_list[1].args[2]), ["stopp", "stop", "[unk]"])
+
+    def test_speech_monitor_ignores_a_single_unstable_stop_partial(self):
+        stop_event = threading.Event()
+        class Stream:
+            def __init__(self, **kwargs):
+                self.reads = 0
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def read(self, size):
+                self.reads += 1
+                if self.reads == 3:
+                    stop_event.set()
+                return b"\x00\x00" * size, False
+
+        general = SimpleNamespace(AcceptWaveform=lambda block: False, PartialResult=lambda: '{"partial":""}')
+        partials = iter(['{"partial":"[unk] stopp"}', '{"partial":"[unk]"}', '{"partial":""}'])
+        targeted = SimpleNamespace(AcceptWaveform=lambda block: False, PartialResult=lambda: next(partials))
+        listener = WakeListener.__new__(WakeListener)
+        listener.sounddevice = SimpleNamespace(RawInputStream=Stream)
+        listener.vosk = SimpleNamespace(KaldiRecognizer=Mock(side_effect=[general, targeted]))
+        listener.model = object()
+        heard = []
+        with patch("sys.stdout", new_callable=io.StringIO):
+            listener.listen_for_exploration_interrupt(stop_event, heard.append)
+        self.assertEqual(heard, [])
+
     def wake_recording(self, recognized, post_speech):
         speech = struct.pack("<h", 1000) * 1600
         silence = b"\x00\x00" * 1600

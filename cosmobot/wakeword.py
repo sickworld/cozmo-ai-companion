@@ -188,21 +188,38 @@ class WakeListener:
         rate = 16000
         block_size = rate // 10
         recognizer = self.vosk.KaldiRecognizer(self.model, rate)
+        # A separate, restricted decoder is better able to spot a short stop
+        # word over Cozmo's speech. The general decoder still recognizes wake
+        # phrases, including pronunciations that are absent from the model's
+        # restricted-grammar vocabulary. Both consume the same microphone.
+        stop_grammar = json.dumps(["stopp", "stop", "[unk]"], ensure_ascii=False)
+        stop_recognizer = self.vosk.KaldiRecognizer(self.model, rate, stop_grammar)
         last_reason = None
         consecutive = 0
+        stop_consecutive = 0
         with input_stream(self.sounddevice, rate, block_size) as stream:
             print("Unterbrechung: Mikrofon aktiv; ich lausche auf 'Stopp' und 'Hallo Cozmo'.", flush=True)
             while not stop_event.is_set():
                 data, overflow = stream.read(block_size)
                 if overflow:
                     raise RuntimeError("Mikrofonaufnahme überlastet.")
-                finished = recognizer.AcceptWaveform(bytes(data))
+                block = bytes(data)
+                finished = recognizer.AcceptWaveform(block)
                 result = json.loads(recognizer.Result() if finished else recognizer.PartialResult())
                 text = result.get("text" if finished else "partial", "")
+                stop_finished = stop_recognizer.AcceptWaveform(block)
+                stop_result = json.loads(stop_recognizer.Result() if stop_finished else stop_recognizer.PartialResult())
+                stop_text = stop_result.get("text" if stop_finished else "partial", "")
+                stop_match = bool(re.search(r"\b(?:stopp|stop)\b", stop_text, re.IGNORECASE))
+                stop_consecutive = stop_consecutive + 1 if stop_match else 0
                 reason = "stop" if re.search(r"\b(?:stopp|stop)\b", text, re.IGNORECASE) else ("wake" if WAKE.search(text) else None)
                 consecutive = consecutive + 1 if reason and reason == last_reason else (1 if reason else 0)
                 last_reason = reason
-                if reason and (finished or consecutive >= 2):
+                if stop_match and (stop_finished or stop_consecutive >= 2):
+                    reason = "stop"
+                elif not reason or not (finished or consecutive >= 2):
+                    continue
+                if reason:
                     print("Unterbrechung: " + ("'Stopp'" if reason == "stop" else "Aktivierungswort") + " erkannt.", flush=True)
                     on_interrupt(reason)
                     return

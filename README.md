@@ -80,7 +80,7 @@ CosmoBot prefers the built-in MacBook microphone when available and prints the c
 
 Brief input overflows while waiting are reported and recovered from, though some speech may be lost. If an overflow interrupts an utterance, the bot asks you to repeat it. For repeated overflows, check the selected input and system load. Input latency depends on the device and can delay recognition of “Stopp”.
 
-During speech and explicit driving commands, say **“Stopp”** to request an interruption. Saying the wake phrase during a monitored action interrupts it; Cozmo says `Ja?`, searches a small arc for a face when safe, then asks you to repeat your request. `Stopp` can interrupt that search. This uses the Mac microphone and local Vosk recognition. It can miss a word or react to robot speech or noise; supervise the robot and do not rely on voice recognition as a safety stop. Hardware testing is still needed for the search.
+During speech and explicit driving commands, say **“Stopp”** to request an interruption. Saying the wake phrase during a monitored action interrupts it; Cozmo says `Ja?`, searches a small arc for a face when safe, then asks you to repeat your request. `Stopp` can interrupt that search. This uses the Mac microphone and two local Vosk recognizers, one focused on the stop word and the other on the wake phrase. They can miss words or react to robot speech or noise; supervise the robot and do not rely on voice recognition as a safety stop. The additional stop-word recognizer and face search still need hardware testing.
 
 For a push-to-talk session instead, run `.venv/bin/python -m cosmobot --ki openai --roboter sdk --eingabe sprache` and press Enter before each recording. Type `/ende` to exit.
 
