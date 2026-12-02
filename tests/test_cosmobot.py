@@ -1643,7 +1643,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn('"interrupted": true', output.getvalue())
 
-    def test_exploration_runs_after_idle_and_stop_disables_it(self):
+    def test_exploration_runs_after_idle_and_stop_pauses_it(self):
         calls = []
         robot = SimpleNamespace(
             say=lambda text: calls.append(("say", text)),
@@ -1662,7 +1662,7 @@ class ConversationTests(unittest.TestCase):
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
         self.assertEqual(calls.count(("explore",)), 1)
-        self.assertTrue(any(call[0] == "ack" and "ruhig" in call[1] for call in calls))
+        self.assertTrue(any(call[0] == "ack" and "Pause" in call[1] for call in calls))
 
     def test_idle_actions_on_charger_use_voice_or_face_without_motor_tracks(self):
         calls = []
@@ -1858,7 +1858,7 @@ class ConversationTests(unittest.TestCase):
             self.assertTrue(idle_step(robot, MotionControl(), "head_up")["failed"])
         self.assertEqual(calls, ["abort", "stop"])
 
-    def test_idle_actions_wait_for_idle_and_stop_command_disables_them(self):
+    def test_idle_actions_wait_for_idle_and_stop_command_pauses_them(self):
         calls = []
         robot = SimpleNamespace(
             say=lambda text: calls.append(("say", text)),
@@ -1876,7 +1876,7 @@ class ConversationTests(unittest.TestCase):
         idle_calls = [call for call in calls if call[0] == "idle"]
         self.assertEqual(len(idle_calls), 2)
         self.assertNotEqual(idle_calls[0][1], idle_calls[1][1])
-        self.assertTrue(any(call[0] == "ack" and "ruhig" in call[1] for call in calls))
+        self.assertTrue(any(call[0] == "ack" and "Pause" in call[1] for call in calls))
         self.assertIn("Leerlauf:", output.getvalue())
         self.assertIn("Aktion abgeschlossen", output.getvalue())
 
