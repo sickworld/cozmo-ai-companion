@@ -1,6 +1,7 @@
 """Run a text conversation using a simulated or physical Cozmo."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import math
 import re
@@ -130,6 +131,34 @@ def acknowledge_interrupted_action(robot):
     print("Gesichtssuche: " + result.get("message", "abgeschlossen."), flush=True)
     robot.say_acknowledgement("Sag mir bitte noch einmal, was du möchtest.")
     return None
+
+
+def transcribe_wake(client, recording, robot):
+    """Overlap a likely wake-only acknowledgement with full transcription."""
+    def recognize():
+        started = time.monotonic()
+        text = strip_wake(transcribe_recording(client, recording))
+        return text, time.monotonic() - started
+
+    if not getattr(recording, "wake_only_likely", False):
+        text, elapsed = recognize()
+        return text, elapsed, False, False
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(recognize)
+        print("Aktivierung: Bestätigung und Spracherkennung laufen parallel …", flush=True)
+        started = time.monotonic()
+        interrupted = bool(getattr(robot, "say_acknowledgement", robot.say)("Ja?"))
+        print(f"Aktivierung: Antwort beendet ({time.monotonic() - started:.1f} s).", flush=True)
+        text, elapsed = future.result()
+    return text, elapsed, True, interrupted
+
+
+def react_to_interrupted_speech(robot, reason):
+    if reason not in {"wake", "stop"} or not hasattr(robot, "interruption_reaction"):
+        return
+    print("Unterbrechung: Cozmo schaut kurz verärgert …", flush=True)
+    if not robot.interruption_reaction():
+        print("Unterbrechungsgesicht konnte nicht angezeigt werden.", flush=True)
 
 
 def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, planned_action=None):
@@ -269,7 +298,10 @@ def main(argv=None):
                     if listener and followup:
                         print("Mikrofon wird geöffnet …", flush=True)
                         with robot.listening() if hasattr(robot, "listening") else nullcontext():
-                            text = transcribe(conversation.client, args.dauer, announce=False, wait_seconds=12)
+                            recording_options = {"announce": False, "wait_seconds": 12}
+                            if hasattr(robot, "listening_cue"):
+                                recording_options["ready_cue"] = robot.listening_cue
+                            text = transcribe(conversation.client, args.dauer, **recording_options)
                         if text:
                             print(f"Du: {text}", flush=True)
                         else:
@@ -279,16 +311,23 @@ def main(argv=None):
                         planned_action = choose_idle_action(exploring, idle_enabled, previous_idle, idle_intervals, quiet_intervals)
                         with listen_for_wake(listener, robot, args.dauer, exploring=exploring, idling=idle_enabled, planned_action=planned_action) as recording:
                             print("Aktivierung: Spracherkennung startet …", flush=True)
-                            transcription_started = time.monotonic()
-                            text = strip_wake(transcribe_recording(conversation.client, recording))
-                            print(f"Aktivierung: Spracherkennung abgeschlossen ({time.monotonic() - transcription_started:.1f} s).", flush=True)
+                            text, elapsed, acknowledged, ack_interrupted = transcribe_wake(conversation.client, recording, robot)
+                            print(f"Aktivierung: Spracherkennung abgeschlossen ({elapsed:.1f} s).", flush=True)
+                        if ack_interrupted:
+                            followup = False
+                            print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
+                            continue
                         if not text:
                             idle_intervals = 0
                             quiet_intervals = 0
-                            acknowledgement_started = time.monotonic()
-                            interrupted = getattr(robot, "say_acknowledgement", robot.say)("Ja?")
-                            print(f"Aktivierung: Antwort beendet ({time.monotonic() - acknowledgement_started:.1f} s).", flush=True)
-                            time.sleep(0.3)
+                            if acknowledged:
+                                interrupted = False
+                            else:
+                                acknowledgement_started = time.monotonic()
+                                interrupted = getattr(robot, "say_acknowledgement", robot.say)("Ja?")
+                                print(f"Aktivierung: Antwort beendet ({time.monotonic() - acknowledgement_started:.1f} s).", flush=True)
+                            if not hasattr(robot, "listening_cue"):
+                                time.sleep(0.3)
                             followup = not interrupted
                             if interrupted:
                                 print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
@@ -480,6 +519,8 @@ def main(argv=None):
                         reason = stopped_move_reason or action_interruption_reason
                         if reason is None and not already_spoken and not stopped_move:
                             reason = getattr(robot, "last_speech_interrupt_reason", None)
+                        if not stopped_move and not already_spoken:
+                            react_to_interrupted_speech(robot, reason)
                         if reason == "wake" and listener:
                             search_interruption = acknowledge_interrupted_action(robot)
                             wake_followup = search_interruption is None
@@ -494,7 +535,9 @@ def main(argv=None):
                         if hasattr(robot, "laugh"):
                             interrupted = bool(robot.laugh())
                             if interrupted:
-                                if getattr(robot, "last_speech_interrupt_reason", None) == "wake" and listener:
+                                laugh_reason = getattr(robot, "last_speech_interrupt_reason", None)
+                                react_to_interrupted_speech(robot, laugh_reason)
+                                if laugh_reason == "wake" and listener:
                                     search_interruption = acknowledge_interrupted_action(robot)
                                     wake_followup = search_interruption is None
                                     if search_interruption and search_interruption != "pickup":
@@ -514,8 +557,8 @@ def main(argv=None):
                         elif not battery.get("low"):
                             low_battery_announced = False
                     if automatic:
-                        # Let the robot's speaker fall silent before reopening the microphone.
-                        time.sleep(0.6)
+                        # The ready cue drains speaker audio before accepting follow-up speech.
+                        time.sleep(0.15 if listener and hasattr(robot, "listening_cue") else 0.6)
                         if listener:
                             followup = wake_followup or not interrupted
                             if interrupted and not wake_followup:

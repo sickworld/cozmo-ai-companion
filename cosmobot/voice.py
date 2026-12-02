@@ -3,7 +3,9 @@
 import io
 import math
 import os
+import subprocess
 import sys
+import threading
 import wave
 from array import array
 from collections import deque
@@ -15,7 +17,20 @@ class NoSpeechDetected(RuntimeError):
     pass
 
 
-def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_ready=None):
+def _play_ready_cue(ready_cue):
+    # A transport error must propagate: the SDK response stream may no longer
+    # be synchronized, so starting another SDK command would be unsafe.
+    if ready_cue() is not False:
+        return
+    try:
+        subprocess.run(["/usr/bin/afplay", "/System/Library/Sounds/Tink.aiff"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        print("Hörsignal: Ersatzton vom Mac.", flush=True)
+    except (OSError, subprocess.SubprocessError):
+        print("Hörsignal nicht verfügbar; bitte auf die Terminalmeldung achten.", file=sys.stderr, flush=True)
+
+
+def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_ready=None, ready_cue=None):
     # Read short blocks and stop after a pause, while respecting the maximum duration.
     block_size = sample_rate // 10
     blocks = []
@@ -29,6 +44,29 @@ def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_re
         raise RuntimeError("COSMOBOT_MIC_THRESHOLD muss zwischen 1 und 32767 liegen.")
     overflows = OverflowGuard()
     with input_stream(sounddevice, sample_rate, block_size) as stream:
+        if ready_cue is not None:
+            cue_done = threading.Event()
+            cue_errors = []
+            def signal():
+                try:
+                    _play_ready_cue(ready_cue)
+                except Exception as exc:
+                    cue_errors.append(exc)
+                finally:
+                    cue_done.set()
+            threading.Thread(target=signal, daemon=True).start()
+            # Drain the microphone while the cue plays so it cannot start the
+            # voice-activity detector. Keep the final block as audio pre-roll.
+            last_block = None
+            while not cue_done.is_set():
+                data, overflowed = stream.read(block_size)
+                if overflowed:
+                    overflows.record()
+                last_block = bytes(data)
+            if cue_errors:
+                raise RuntimeError("Das Hörsignal konnte wegen eines Verbindungsfehlers nicht gestartet werden.") from cue_errors[0]
+            if last_block is not None:
+                blocks.append(last_block)
         if on_ready:
             on_ready()
         max_blocks = math.ceil((seconds + (wait_seconds or 0)) * 10)
@@ -77,7 +115,7 @@ def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_re
     return result
 
 
-def transcribe(client, seconds, announce=True, wait_seconds=None):
+def transcribe(client, seconds, announce=True, wait_seconds=None, ready_cue=None):
     try:
         import sounddevice
     except ImportError as exc:
@@ -85,7 +123,7 @@ def transcribe(client, seconds, announce=True, wait_seconds=None):
     if announce:
         print(f"Ich höre zu (höchstens {seconds} Sekunden) …")
     on_ready = (lambda: print("Ich höre jetzt zu …", flush=True)) if wait_seconds is not None else None
-    with record_wav(seconds, sounddevice, wait_seconds=wait_seconds, on_ready=on_ready) as recording:
+    with record_wav(seconds, sounddevice, wait_seconds=wait_seconds, on_ready=on_ready, ready_cue=ready_cue) as recording:
         if wait_seconds is not None:
             print("Aufnahme beendet. Sprache wird erkannt …", flush=True)
         return transcribe_recording(client, recording)

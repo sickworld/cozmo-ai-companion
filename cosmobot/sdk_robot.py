@@ -194,6 +194,12 @@ class SDKRobot:
     def listening_stop(self):
         self.command({"type": "listening_stop"})
 
+    def listening_cue(self):
+        return bool(self.command({"type": "listening_cue"}, timeout=7).get("played"))
+
+    def interruption_reaction(self):
+        return bool(self.command({"type": "interrupted_face"}, timeout=5).get("shown"))
+
     @contextmanager
     def listening(self):
         self.listening_start()

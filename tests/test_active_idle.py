@@ -315,6 +315,7 @@ class ActiveIdleTests(unittest.TestCase):
         robot = SimpleNamespace(
             say=lambda text: None, say_expressive=lambda text, expression: True,
             last_speech_interrupt_reason="wake", say_acknowledgement=lambda text: calls.append(("ack", text)),
+            interruption_reaction=lambda: (calls.append(("angry",)) or True),
             look_for_person=lambda: (calls.append(("search",)) or {"message": "Kein Gesicht erkannt."}))
         with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
@@ -324,9 +325,27 @@ class ActiveIdleTests(unittest.TestCase):
              patch("cosmobot.__main__.transcribe", return_value=""), \
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
-        self.assertEqual(calls[0], ("ack", "Ja?"))
-        self.assertEqual(calls[1], ("search",))
-        self.assertIn("noch einmal", calls[2][1])
+        self.assertEqual(calls[0], ("angry",))
+        self.assertEqual(calls[1], ("ack", "Ja?"))
+        self.assertEqual(calls[2], ("search",))
+        self.assertIn("noch einmal", calls[3][1])
+
+    def test_stop_interrupting_speech_shows_angry_face_without_reopening_microphone(self):
+        conversation = SimpleNamespace(client=object(), last_expression="happy", reply=lambda text: "Eine Geschichte.")
+        robot = SimpleNamespace(
+            say=Mock(), say_expressive=Mock(return_value=True), last_speech_interrupt_reason="stop",
+            interruption_reaction=Mock(return_value=True), look_for_person=Mock())
+        with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
+             patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
+             patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[io.BytesIO(b"audio"), KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.transcribe_recording", return_value="Hallo Cozmo, erzähl mir eine Geschichte"), \
+             patch("cosmobot.__main__.transcribe") as followup, \
+             patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+        robot.interruption_reaction.assert_called_once()
+        robot.look_for_person.assert_not_called()
+        followup.assert_not_called()
 
     def test_wake_interrupting_user_movement_skips_stopped_announcement_and_searches(self):
         calls = []

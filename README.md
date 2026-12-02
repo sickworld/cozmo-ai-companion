@@ -66,11 +66,15 @@ Image descriptions use `gpt-4o-mini` by default; override it with `COSMOBOT_VISI
 
 ## Conversation and microphone
 
-If you say only the wake phrase, Cozmo replies “Ja?”; wait until the terminal shows `Ich höre jetzt zu …` before speaking. After an answer, the bot waits up to twelve seconds for another utterance. After a longer pause, or after a recognized “Stopp”, it waits for a new wake phrase. Press Ctrl+C to exit.
+If you say only the wake phrase, Cozmo replies “Ja?” and, in SDK mode, plays a short tone once the microphone is open for your question. **Speak after the tone ends.** If Cozmo cannot play it, the Mac attempts a fallback tone. The same tone marks the follow-up window of up to twelve seconds after each answer. After a longer pause, or after a recognized “Stopp”, it waits for a new wake phrase. Press Ctrl+C to exit.
 
 Wake recording ends after roughly 0.8 seconds of silence. This makes wake-only replies quicker but can cut off a question if you pause longer after the wake phrase.
 
+When local recognition suggests the wake phrase was spoken alone, Cozmo says “Ja?” while the complete recording is transcribed online. The full audio is still transcribed if the local guess was wrong, so an attached question is retained. The tone is played while the microphone is already open; cue audio is drained before speech detection starts. The tone and timing still need hardware testing.
+
 During an AI answer, Cozmo can gesture with its head and lift while speaking. The model selects one of four bounded gestures together with its reply, without an additional AI request. Wheels are not used; gestures stop on interruption or unsafe state and are skipped on the charger, with low or unknown battery, or while carrying a cube. The SDK may reject locked animation tracks. Hardware testing is still needed.
+
+When interrupted while speaking by `Stopp` or the wake phrase, Cozmo can briefly show an annoyed expression on its display without moving its motors. This expression still needs hardware testing.
 
 CosmoBot prefers the built-in MacBook microphone when available and prints the chosen input at startup without changing the macOS system setting. Otherwise it uses the system input. Set `COSMOBOT_MIC_DEVICE=system ./start.sh` to explicitly use the system input, or set the variable to a device name or index. Cozmo itself has no microphone; speak within range of the selected Mac microphone.
 

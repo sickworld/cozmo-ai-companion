@@ -69,6 +69,8 @@ class WakeListener:
         recognizer = self.vosk.KaldiRecognizer(self.model, rate)
         preroll = deque(maxlen=30)
         captured = None
+        wake_only_likely = False
+        post_wake_speech_blocks = 0
         silent = 0
         started = time.monotonic()
         overflows = OverflowGuard()
@@ -97,6 +99,7 @@ class WakeListener:
                         raise ExplorationStopped()
                     if WAKE.search(recognized):
                         captured = list(preroll)
+                        wake_only_likely = not bool(strip_wake(recognized))
                         print("Aktiviert – ich höre zu …", flush=True)
                         if on_wake:
                             on_wake()
@@ -109,6 +112,8 @@ class WakeListener:
                 if sys.byteorder != "little":
                     samples.byteswap()
                 rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
+                if rms >= threshold:
+                    post_wake_speech_blocks += 1
                 silent = silent + 1 if rms < threshold else 0
                 if silent >= 8 or len(captured) >= seconds * 10 + len(preroll):
                     break
@@ -120,6 +125,9 @@ class WakeListener:
             output.setframerate(rate)
             output.writeframes(b"".join(captured))
         recording.seek(0)
+        # This hint only controls an early acknowledgement. The complete audio
+        # is still transcribed, so a missed local word cannot discard a command.
+        recording.wake_only_likely = wake_only_likely and post_wake_speech_blocks <= 4
         return recording
 
     def listen_for_stop(self, stop_event, on_stop):

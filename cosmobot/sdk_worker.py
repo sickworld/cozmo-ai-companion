@@ -844,6 +844,20 @@ def pickup_reaction(robot, control, trigger):
     return {"failed": False, "message": "Spruch abgeschlossen; Gesichtsausdruck ausgelassen." if face_failed else "Reaktion abgeschlossen."}
 
 
+def show_interrupted_face(robot):
+    """Briefly show an annoyed expression without moving the robot."""
+    from PIL import Image, ImageDraw
+    from cozmo.oled_face import convert_image_to_screen_data
+
+    image = Image.new("1", (128, 32))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((24, 13, 51, 28), radius=5, fill=1)
+    draw.rounded_rectangle((77, 13, 104, 28), radius=5, fill=1)
+    draw.line((23, 5, 52, 12), fill=1, width=3)
+    draw.line((76, 12, 105, 5), fill=1, width=3)
+    robot.display_oled_face_image(convert_image_to_screen_data(image), 700, in_parallel=True)
+
+
 def grumble_reaction(robot, control, trigger, wtf=False):
     """Keep a failed facial animation from blocking an idle complaint."""
     face_failed = False
@@ -1360,6 +1374,32 @@ def serve(robot):
             if request.get("type") == "capability":
                 response = robot_capability(robot, request.get("name"), request.get("value"))
                 send({"ok": True, **response})
+                continue
+            if request.get("type") == "interrupted_face":
+                try:
+                    show_interrupted_face(robot)
+                    send({"ok": True, "shown": True})
+                except Exception as exc:
+                    print("Unterbrechungsgesicht nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
+                    send({"ok": True, "shown": False})
+                continue
+            if request.get("type") == "listening_cue":
+                action = None
+                played = False
+                try:
+                    from cozmo.song import NoteDurations, NoteTypes, SongNote
+                    action = robot.play_song([SongNote(NoteTypes.C3, NoteDurations.Quarter)], in_parallel=True)
+                    action.wait_for_completed(timeout=4)
+                    played = not action.has_failed
+                except Exception as exc:
+                    print("Hörsignal von Cozmo fehlgeschlagen: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
+                finally:
+                    if action is not None and action.is_running:
+                        try:
+                            action.abort()
+                        except ValueError:
+                            pass
+                send({"ok": True, "played": played})
                 continue
             if request.get("type") in {"thinking_start", "listening_start"}:
                 from PIL import Image, ImageDraw
