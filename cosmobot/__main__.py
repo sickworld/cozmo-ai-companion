@@ -52,6 +52,10 @@ RETURNABLE_MOVEMENTS = {
 }
 
 
+class FreeplayTick(Exception):
+    """Freeplay listening reached its periodic battery check."""
+
+
 def return_angle_for(actions):
     """Approximate the reverse of the commanded turns, within half a rotation."""
     heading = sum(RETURNABLE_MOVEMENTS[action] for action in actions)
@@ -168,6 +172,7 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
     poll_stop = threading.Event()
     poll_thread = None
     native_started = False
+    freeplay_started = False
 
     def on_wake():
         nonlocal thread
@@ -186,12 +191,14 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
         thread.start()
 
     try:
-        if idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
+        if exploring and hasattr(robot, "freeplay_start") and hasattr(robot, "reactions_stop"):
+            freeplay_started = native_started = bool(robot.freeplay_start())
+        elif idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
             native_started = bool(robot.reactions_start())
-        options = {"on_wake": on_wake, "idle_seconds": choose_idle_wait() if exploring or idling else (60 if hasattr(robot, "capability") else None)}
+        options = {"on_wake": on_wake, "idle_seconds": 60 if freeplay_started else choose_idle_wait() if exploring or idling else (60 if hasattr(robot, "capability") else None)}
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
             if hasattr(robot, "watch_faces"):
-                robot.watch_faces(idling)
+                robot.watch_faces(idling and not freeplay_started)
             def poll():
                 while not poll_stop.wait(0.5):
                     try:
@@ -203,7 +210,7 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
             def check_pickup():
                 if robot.take_pickup_event() and idling:
                     raise PickupDetected()
-                if idling and hasattr(robot, "take_face_event") and robot.take_face_event():
+                if idling and not freeplay_started and hasattr(robot, "take_face_event") and robot.take_face_event():
                     raise PersonDetected()
 
             poll_thread = threading.Thread(target=poll, daemon=True)
@@ -212,13 +219,20 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
         if exploring or idling:
             options["stop_exploration"] = True
             label = "erkunden" if planned_action == "explore" else IDLE_ACTION_LABELS.get(planned_action)
-            if label:
+            if freeplay_started:
+                print("Freeplay: Cozmo entscheidet selbst; Akkuprüfung in etwa 60 Sekunden.", flush=True)
+            elif label:
                 print(f"Leerlauf: Geplant: {label} nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache; Zustand wird vorher geprüft.", flush=True)
             else:
                 print(f"Leerlauf: Warte auf 'Hallo Cozmo'; nächste Aktion nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache.", flush=True)
         elif hasattr(robot, "idle_step"):
             print("Leerlauf: Eigenständige Aktionen sind aus; sag 'Hey Cozmo, sei wieder lebendig'.", flush=True)
-        recording = listener.listen(seconds, **options)
+        try:
+            recording = listener.listen(seconds, **options)
+        except IdleTick:
+            if freeplay_started:
+                raise FreeplayTick() from None
+            raise
         print("Aktivierung: Aufnahme beendet; Zuhör-Anzeige wird geschlossen …", flush=True)
         return recording
     finally:
@@ -284,7 +298,7 @@ def main(argv=None):
                 print("Bereit. Sag 'Hallo Cozmo'. Mit Ctrl+C beenden." if listener else
                       "Bereit. Ich höre automatisch zu. Mit Ctrl+C beenden.", flush=True)
                 if exploring:
-                    print("Erkunden: Automatische kurze Fahrten und Drehungen aktiv; mit 'Stopp' beenden.", flush=True)
+                    print("Erkunden: Cozmo kann selbst aktiv werden; mit 'Stopp' beenden.", flush=True)
             else:
                 print("Bereit. /ende beendet das Gespräch.")
             if listener and hasattr(robot, "capability"):
@@ -443,7 +457,7 @@ def main(argv=None):
                             idle_enabled = True
                             exploring = exploration_requested
                             if exploring:
-                                print("Erkunden: Automatische kurze Fahrten und Drehungen wieder aktiv.", flush=True)
+                                print("Erkunden: Eigenständige Aktivitäten wieder aktiv.", flush=True)
                             answer = "Na klar, ich bin wieder lebendig!"
                         else:
                             answer = "Dafür brauche ich den SDK-Modus mit Aktivierungswort."
@@ -563,6 +577,17 @@ def main(argv=None):
                             followup = wake_followup or not interrupted
                             if interrupted and not wake_followup:
                                 print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
+                except FreeplayTick:
+                    battery = robot.capability("battery")
+                    battery_tracker.log(battery)
+                    if battery.get("low"):
+                        exploring = False
+                        if not low_battery_announced:
+                            print("Freeplay: Akku niedrig; eigenständiges Erkunden pausiert.", flush=True)
+                            robot.say(personality.battery_warning())
+                            low_battery_announced = True
+                    else:
+                        low_battery_announced = False
                 except IdleTick:
                     battery = robot.capability("battery")
                     battery_tracker.log(battery)

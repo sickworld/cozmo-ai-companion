@@ -179,6 +179,9 @@ class SDKRobot:
     def reactions_start(self):
         return self.command({"type": "reactions_start"}, timeout=5).get("enabled", False)
 
+    def freeplay_start(self):
+        return self.command({"type": "freeplay_start"}, timeout=5).get("enabled", False)
+
     def reactions_stop(self):
         self.command({"type": "reactions_stop"}, timeout=5)
 

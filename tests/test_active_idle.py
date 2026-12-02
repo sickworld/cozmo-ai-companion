@@ -28,7 +28,7 @@ class ActiveIdleTests(unittest.TestCase):
              patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
         self.assertEqual(calls, ["explore"])
-        self.assertIn("Automatische kurze Fahrten und Drehungen aktiv", output.getvalue())
+        self.assertIn("Cozmo kann selbst aktiv werden", output.getvalue())
 
     def test_pickup_reaction_interruption_only_stops_idle_for_explicit_stop_or_monitor_failure(self):
         for reason, active in (("pickup", True), (None, True), ("stop", False), ("monitor_error", False)):
