@@ -74,7 +74,7 @@ When local recognition suggests the wake phrase was spoken alone, Cozmo says “
 
 During an AI answer, Cozmo can gesture with its head and lift while speaking. The model selects one of four bounded gestures together with its reply, without an additional AI request. Wheels are not used; gestures stop on interruption or unsafe state and are skipped on the charger, with low or unknown battery, or while carrying a cube. The SDK may reject locked animation tracks. Hardware testing is still needed.
 
-When interrupted while speaking by `Stopp` or the wake phrase, Cozmo can briefly show an annoyed expression on its display without moving its motors. This expression still needs hardware testing.
+When interrupted while speaking by `Stopp` or the wake phrase, Cozmo can briefly show an annoyed expression on its display without moving its motors. The face action finishes before Cozmo speaks again. The terminal reports when the interruption microphone opens and when a stop or wake word is recognized. This handoff still needs hardware testing.
 
 CosmoBot prefers the built-in MacBook microphone when available and prints the chosen input at startup without changing the macOS system setting. Otherwise it uses the system input. Set `COSMOBOT_MIC_DEVICE=system ./start.sh` to explicitly use the system input, or set the variable to a device name or index. Cozmo itself has no microphone; speak within range of the selected Mac microphone.
 

@@ -201,7 +201,7 @@ class SDKRobot:
         return bool(self.command({"type": "listening_cue"}, timeout=7).get("played"))
 
     def interruption_reaction(self):
-        return bool(self.command({"type": "interrupted_face"}, timeout=5).get("shown"))
+        return bool(self.command({"type": "interrupted_face"}, timeout=8).get("shown"))
 
     @contextmanager
     def listening(self):

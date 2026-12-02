@@ -169,6 +169,7 @@ class WakeListener:
         recognizer = self.vosk.KaldiRecognizer(self.model, rate, grammar)
         consecutive_matches = 0
         with input_stream(self.sounddevice, rate, block_size) as stream:
+            print("Unterbrechung: Mikrofon aktiv; ich lausche auf 'Stopp'.", flush=True)
             while not stop_event.is_set():
                 data, overflow = stream.read(block_size)
                 if overflow:
@@ -178,6 +179,7 @@ class WakeListener:
                 words = result.get("text" if finished else "partial", "").split()
                 consecutive_matches = consecutive_matches + 1 if words in (["stopp"], ["stop"]) else 0
                 if consecutive_matches and (finished or consecutive_matches >= 2):
+                    print("Unterbrechung: 'Stopp' erkannt.", flush=True)
                     on_stop()
                     return
 
@@ -189,6 +191,7 @@ class WakeListener:
         last_reason = None
         consecutive = 0
         with input_stream(self.sounddevice, rate, block_size) as stream:
+            print("Unterbrechung: Mikrofon aktiv; ich lausche auf 'Stopp' und 'Hallo Cozmo'.", flush=True)
             while not stop_event.is_set():
                 data, overflow = stream.read(block_size)
                 if overflow:
@@ -200,5 +203,6 @@ class WakeListener:
                 consecutive = consecutive + 1 if reason and reason == last_reason else (1 if reason else 0)
                 last_reason = reason
                 if reason and (finished or consecutive >= 2):
+                    print("Unterbrechung: " + ("'Stopp'" if reason == "stop" else "Aktivierungswort") + " erkannt.", flush=True)
                     on_interrupt(reason)
                     return

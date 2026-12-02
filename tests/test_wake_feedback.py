@@ -220,11 +220,51 @@ class WakeFeedbackTests(unittest.TestCase):
         aborted.assert_called_once()
 
     def test_interruption_face_uses_only_the_display(self):
-        robot = SimpleNamespace(display_oled_face_image=Mock())
+        action = SimpleNamespace(wait_for_completed=Mock(), is_running=False, has_failed=False)
+        robot = SimpleNamespace(display_oled_face_image=Mock(return_value=action))
         oled = SimpleNamespace(convert_image_to_screen_data=lambda image: b"face")
         with patch.dict(sys.modules, {"cozmo": SimpleNamespace(oled_face=oled), "cozmo.oled_face": oled}):
-            show_interrupted_face(robot)
+            self.assertTrue(show_interrupted_face(robot))
         robot.display_oled_face_image.assert_called_once_with(b"face", 700, in_parallel=True)
+        action.wait_for_completed.assert_called_once_with(timeout=3)
+
+    def test_interruption_face_timeout_aborts_and_waits_for_release(self):
+        action = SimpleNamespace(wait_for_completed=Mock(side_effect=[TimeoutError(), None]),
+                                 is_running=True, abort=Mock(), has_failed=False)
+        robot = SimpleNamespace(display_oled_face_image=Mock(return_value=action))
+        oled = SimpleNamespace(convert_image_to_screen_data=lambda image: b"face")
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(oled_face=oled), "cozmo.oled_face": oled}), \
+             self.assertRaises(TimeoutError):
+            show_interrupted_face(robot)
+        action.abort.assert_called_once()
+        self.assertEqual(action.wait_for_completed.call_count, 2)
+
+    def test_worker_finishes_interruption_face_before_acknowledgement(self):
+        state = {"face_busy": False}
+        calls = []
+        def finish_face(timeout):
+            calls.append("face_done")
+            state["face_busy"] = False
+        def display(*args, **kwargs):
+            calls.append("face_start")
+            state["face_busy"] = True
+            return SimpleNamespace(wait_for_completed=finish_face, is_running=False, has_failed=False)
+        def say(*args, **kwargs):
+            if state["face_busy"]:
+                raise RuntimeError("RobotBusy")
+            calls.append("say")
+            return SimpleNamespace(wait_for_completed=lambda timeout: None, has_failed=False)
+        robot = SimpleNamespace(display_oled_face_image=display, say_text=say)
+        oled = SimpleNamespace(convert_image_to_screen_data=lambda image: b"face")
+        output = io.StringIO()
+        requests = '{"type":"interrupted_face"}\n{"type":"say","text":"Ja?"}\n{"type":"close"}\n'
+        with patch.dict(sys.modules, {"cozmo": SimpleNamespace(oled_face=oled), "cozmo.oled_face": oled}), \
+             patch("sys.stdin", io.StringIO(requests)), patch("cosmobot.sdk_worker.protocol_output", output):
+            serve(robot)
+        responses = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertTrue(responses[1]["shown"])
+        self.assertTrue(responses[2]["ok"])
+        self.assertEqual(calls, ["face_start", "face_done", "say"])
 
     def test_only_a_voice_interrupt_triggers_angry_expression(self):
         robot = SimpleNamespace(interruption_reaction=Mock(return_value=True))

@@ -887,7 +887,7 @@ def pickup_reaction(robot, control, trigger):
 
 
 def show_interrupted_face(robot):
-    """Briefly show an annoyed expression without moving the robot."""
+    """Finish the brief display action before allowing the next SDK action."""
     from PIL import Image, ImageDraw
     from cozmo.oled_face import convert_image_to_screen_data
 
@@ -897,7 +897,14 @@ def show_interrupted_face(robot):
     draw.rounded_rectangle((77, 13, 104, 28), radius=5, fill=1)
     draw.line((23, 5, 52, 12), fill=1, width=3)
     draw.line((76, 12, 105, 5), fill=1, width=3)
-    robot.display_oled_face_image(convert_image_to_screen_data(image), 700, in_parallel=True)
+    action = robot.display_oled_face_image(convert_image_to_screen_data(image), 700, in_parallel=True)
+    try:
+        action.wait_for_completed(timeout=3)
+        return not action.has_failed
+    finally:
+        if action.is_running:
+            action.abort()
+            action.wait_for_completed(timeout=3)
 
 
 def grumble_reaction(robot, control, trigger, wtf=False):
@@ -1422,8 +1429,8 @@ def serve(robot):
                 continue
             if request.get("type") == "interrupted_face":
                 try:
-                    show_interrupted_face(robot)
-                    send({"ok": True, "shown": True})
+                    shown = show_interrupted_face(robot)
+                    send({"ok": True, "shown": shown})
                 except Exception as exc:
                     print("Unterbrechungsgesicht nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
                     send({"ok": True, "shown": False})
