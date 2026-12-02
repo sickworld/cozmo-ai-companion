@@ -322,7 +322,12 @@ def main(argv=None):
                             followup = False
                             print("Keine Sprache erkannt. Ich warte wieder auf 'Hallo Cozmo'.", flush=True)
                     elif listener:
-                        planned_action = choose_idle_action(exploring, idle_enabled, previous_idle, idle_intervals, quiet_intervals)
+                        # Native Freeplay owns exploration when available. If it is
+                        # temporarily unsafe to start, do not launch the separate
+                        # explorer: it could turn a brief pickup/cliff state into a
+                        # persistent exploration shutdown before Freeplay can retry.
+                        custom_exploring = exploring and not hasattr(robot, "freeplay_start")
+                        planned_action = choose_idle_action(custom_exploring, idle_enabled, previous_idle, idle_intervals, quiet_intervals)
                         with listen_for_wake(listener, robot, args.dauer, exploring=exploring, idling=idle_enabled, planned_action=planned_action) as recording:
                             print("Aktivierung: Spracherkennung startet …", flush=True)
                             text, elapsed, acknowledged, ack_interrupted = transcribe_wake(conversation.client, recording, robot)

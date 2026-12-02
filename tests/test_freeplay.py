@@ -118,6 +118,35 @@ class FreeplayTests(unittest.TestCase):
         robot.idle_step.assert_not_called()
         self.assertEqual(robot.capability.call_count, 2)
 
+    def test_freeplay_retries_after_unsafe_start_without_disabling_exploration(self):
+        robot = SimpleNamespace(
+            freeplay_start=Mock(side_effect=[False, True]), reactions_stop=Mock(),
+            explore_step=Mock(), idle_step=Mock(return_value={"message": "Fertig."}),
+            capability=Mock(return_value={"voltage": 4.0, "low": False}))
+        listener = SimpleNamespace(listen=Mock(side_effect=[IdleTick(), KeyboardInterrupt()]))
+        with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
+             patch("cosmobot.__main__.connect_sdk", return_value=nullcontext(robot)), \
+             patch("cosmobot.__main__.WakeListener", return_value=listener), \
+             patch("cosmobot.__main__.choose_idle_action", return_value="blink") as choose, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+        self.assertEqual(robot.freeplay_start.call_count, 2)
+        self.assertEqual(choose.call_args_list[0].args[:2], (False, True))
+        robot.explore_step.assert_not_called()
+        robot.idle_step.assert_called_once_with("blink")
+        robot.reactions_stop.assert_called_once()
+
+    def test_freeplay_logs_specific_unsafe_reason(self):
+        robot = self.make_robot()
+        robot.is_on_charger = True
+        output = io.StringIO()
+        with patch("sys.stdin", io.StringIO('{"type":"freeplay_start"}\n{"type":"close"}\n')), \
+             patch("sys.stderr", new_callable=io.StringIO) as stderr, \
+             patch("cosmobot.sdk_worker.protocol_output", output):
+            serve(robot)
+        self.assertIn("Freeplay: pausiert (auf der Ladestation).", stderr.getvalue())
+        self.assertFalse(json.loads(output.getvalue().splitlines()[1])["enabled"])
+
     def test_sdk_uses_freeplay_request(self):
         robot = SDKRobot(SimpleNamespace())
         robot.command = Mock(return_value={"ok": True, "enabled": True})

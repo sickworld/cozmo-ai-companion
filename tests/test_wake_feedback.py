@@ -14,10 +14,22 @@ from cosmobot.__main__ import main, react_to_interrupted_speech, transcribe_wake
 from cosmobot.sdk_robot import SDKRobot
 from cosmobot.sdk_worker import serve, show_interrupted_face
 from cosmobot.voice import NoSpeechDetected, _play_ready_cue, record_wav
-from cosmobot.wakeword import WakeListener
+from cosmobot.wakeword import MicrophoneActivity, WakeListener
 
 
 class WakeFeedbackTests(unittest.TestCase):
+    def test_microphone_diagnostics_report_level_and_recognition_without_words(self):
+        now = [0.0]
+        activity = MicrophoneActivity(clock=lambda: now[0], interval=15)
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            activity.observe(b"\xe8\x03" * 10, True)
+            now[0] = 15.0
+            activity.observe(b"\x00\x00" * 10, False)
+            now[0] = 30.0
+            activity.observe(b"\x00\x00" * 10, False)
+        self.assertIn("Signalspitze 1000, lokale Textfragmente erkannt: ja", output.getvalue())
+        self.assertIn("Signalspitze 0, lokale Textfragmente erkannt: nein", output.getvalue())
+
     def wake_recording(self, recognized, post_speech):
         speech = struct.pack("<h", 1000) * 1600
         silence = b"\x00\x00" * 1600

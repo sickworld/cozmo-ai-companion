@@ -117,6 +117,8 @@ Die zufällige Pause beginnt nach Abschluss der vorherigen Aktion; deren Dauer k
 
 Terminalmeldungen tragen einen lokalen Zeitstempel mit Millisekunden. Bei der Aktivierung zeigen zusätzliche Meldungen, wann die Aufnahme endet, die Online-Spracherkennung beginnt und wie lange sie dauert. Sagt Cozmo „Ja?“, wird auch die Dauer dieser Sprachausgabe protokolliert. Bei vermutlich allein gesprochenem Aktivierungswort laufen beide Schritte parallel. So lässt sich eingrenzen, wo eine Verzögerung entsteht: Vor der Erkennung wartet er auf eine Sprechpause, damit eine direkt angeschlossene Frage mit aufgenommen wird.
 
+Während der Wartephasen meldet `Mikrofon:` etwa alle 15 Sekunden den höchsten gemessenen Signalpegel und ob Vosk irgendwelche Textfragmente erkannt hat. Das beweist weder, dass ein bestimmtes Wort verstanden wurde, noch dass das Mikrofon während einer Roboteraktion offen war. Diese Diagnose speichert keine Umgebungswörter oder Audiodaten. Die Pausenmeldungen von `Freeplay:` nennen den erkannten Grund, etwa Ladestation, Hochheben, Kante oder Akku.
+
 Bei jedem Start legt CosmoBot zusätzlich eine Logdatei unter `.diagnostics/` an und zeigt ihren Pfad im Terminal. Sie ist nur für den lokalen Benutzer lesbar und von Git ausgeschlossen. Die Datei enthält auch erkannte Sprache, Cozmos Antworten und SDK-Meldungen mit Geräteinformationen; sie wird nicht automatisch gelöscht. Vor dem Teilen persönliche Inhalte und Gerätekennungen entfernen. Falls sich die Datei nicht anlegen lässt, läuft CosmoBot mit Terminalausgabe weiter und meldet das.
 
 ### Schimpfen auf Wunsch

@@ -149,6 +149,8 @@ The random pause starts after the preceding action finishes, so the action durat
 
 Terminal messages include local timestamps with milliseconds. After wake detection, additional messages show when recording ends, online transcription starts and finishes, and how long transcription took. If Cozmo responds with `Ja?`, the log also reports the duration of that speech. Recording waits for a pause so a question spoken immediately after the wake phrase is included.
 
+About every 15 seconds during wake-word listening, `Mikrofon:` reports the peak input level and whether Vosk detected any text fragments during the listening periods. This does not prove that a particular word was understood or that the microphone was open during robot actions. The diagnostic records no ambient words or audio. `Freeplay:` pause messages identify the detected reason, such as the charger, pickup, cliff or battery.
+
 Each start also creates a private, Git-ignored log file under `.diagnostics/` and prints its path. It contains recognized speech, Cozmo's answers and SDK messages including device information; it is not deleted automatically. Remove private content and identifiers before sharing. If the file cannot be created, CosmoBot reports that and continues with terminal output only.
 
 ### Grumbling and other remarks

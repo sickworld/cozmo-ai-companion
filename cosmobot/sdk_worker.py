@@ -133,13 +133,23 @@ class NativeReactions:
         self.enabled = False
         self.freeplay = False
 
-    def safe(self, freeplay=False):
+    def unsafe_reason(self, freeplay=False):
         robot = self.robot
         voltage = getattr(robot, "battery_voltage", None)
-        return (voltage is not None and voltage >= 3.5
-                and not any(getattr(robot, flag, False) for flag in
-                            ("is_on_charger", "is_picked_up", "is_falling", "is_cliff_detected"))
-                and (freeplay or not getattr(robot, "is_carrying_block", False)))
+        if getattr(robot, "is_on_charger", False):
+            return "auf der Ladestation"
+        if getattr(robot, "is_picked_up", False) or getattr(robot, "is_falling", False):
+            return "hochgehoben oder fallend"
+        if getattr(robot, "is_cliff_detected", False):
+            return "Kante erkannt"
+        if not isinstance(voltage, (int, float)) or isinstance(voltage, bool) or not math.isfinite(voltage) or voltage < 3.5:
+            return "Akku niedrig oder unbekannt"
+        if not freeplay and getattr(robot, "is_carrying_block", False):
+            return "Würfel wird getragen"
+        return None
+
+    def safe(self, freeplay=False):
+        return self.unsafe_reason(freeplay=freeplay) is None
 
     def start(self, freeplay=False):
         with self.lock:
@@ -191,10 +201,11 @@ class NativeReactions:
 
     def stop_if_unsafe(self):
         with self.lock:
-            if self.enabled and not self.safe(freeplay=self.freeplay):
+            reason = self.unsafe_reason(freeplay=self.freeplay) if self.enabled else None
+            if reason:
                 label = "Freeplay" if self.freeplay else "Umweltreaktionen"
                 self._stop_locked()
-                print(label + ": Wegen Akkustand oder Lage angehalten.", file=sys.stderr, flush=True)
+                print(label + ": Angehalten (" + reason + ").", file=sys.stderr, flush=True)
 
 
 class MotionControl:
@@ -1346,7 +1357,8 @@ def serve(robot):
                 freeplay = request.get("type") == "freeplay_start"
                 enabled = native_reactions.start(freeplay=freeplay)
                 label = "Freeplay" if freeplay else "Umweltreaktionen"
-                print(label + ": " + ("aktiv." if enabled else "wegen Akkustand oder Lage pausiert."), file=sys.stderr, flush=True)
+                reason = native_reactions.unsafe_reason(freeplay=freeplay) if not enabled else None
+                print(label + ": " + ("aktiv." if enabled else "pausiert (" + (reason or "Zustand geändert") + ")."), file=sys.stderr, flush=True)
                 send({"ok": True, "enabled": enabled})
                 continue
             if request.get("type") == "reactions_stop":

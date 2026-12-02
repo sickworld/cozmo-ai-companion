@@ -40,6 +40,33 @@ def strip_wake(text):
     return text if text.strip(" ,.!?;:-") else ""
 
 
+class MicrophoneActivity:
+    """Log coarse input health without storing ambient words or audio."""
+
+    def __init__(self, clock=None, interval=15):
+        self.clock = clock or time.monotonic
+        self.interval = interval
+        self.started = self.clock()
+        self.peak = 0.0
+        self.recognized = False
+
+    def observe(self, block, recognized):
+        samples = array("h")
+        samples.frombytes(block)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
+        self.peak = max(self.peak, rms)
+        self.recognized = self.recognized or recognized
+        now = self.clock()
+        if now - self.started >= self.interval:
+            text = "ja" if self.recognized else "nein"
+            print(f"Mikrofon: Hörphasen aktiv; Signalspitze {self.peak:.0f}, lokale Textfragmente erkannt: {text}.", flush=True)
+            self.started = now
+            self.peak = 0.0
+            self.recognized = False
+
+
 class WakeListener:
     def __init__(self):
         try:
@@ -53,6 +80,7 @@ class WakeListener:
         vosk.SetLogLevel(-1)
         self.model = vosk.Model(str(MODEL))
         self.vosk = vosk
+        self.activity = MicrophoneActivity()
         try:
             device = sounddevice.query_devices(input_device(sounddevice), kind="input")
             print(f"Mikrofon: {device['name']}", flush=True)
@@ -67,6 +95,8 @@ class WakeListener:
         if not 1 <= threshold <= 32767:
             raise RuntimeError("COSMOBOT_MIC_THRESHOLD muss zwischen 1 und 32767 liegen.")
         recognizer = self.vosk.KaldiRecognizer(self.model, rate)
+        if not hasattr(self, "activity"):
+            self.activity = MicrophoneActivity()
         preroll = deque(maxlen=30)
         captured = None
         wake_only_likely = False
@@ -95,6 +125,7 @@ class WakeListener:
                     finished = recognizer.AcceptWaveform(block)
                     result = json.loads(recognizer.Result() if finished else recognizer.PartialResult())
                     recognized = result.get("text" if finished else "partial", "")
+                    self.activity.observe(block, bool(recognized))
                     if stop_exploration and re.search(r"\b(?:stopp|stop)\b", recognized, re.IGNORECASE):
                         raise ExplorationStopped()
                     if WAKE.search(recognized):
