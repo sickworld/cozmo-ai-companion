@@ -7,6 +7,7 @@ import io
 import json
 import math
 import queue
+import random
 import sys
 import threading
 import time
@@ -65,6 +66,106 @@ class SDKDisconnected(Exception):
     pass
 
 
+class PickupMonitor:
+    """Coalesce lift events and avoid repeated reactions while held."""
+
+    def __init__(self, clock=None, cooldown=8):
+        self.lock = threading.Lock()
+        self.clock = clock or time.monotonic
+        self.cooldown = cooldown
+        self.was_picked_up = False
+        self.reacted_for_hold = False
+        self.last_reaction = None
+        self.pending = False
+
+    def update(self, picked_up, falling):
+        with self.lock:
+            newly_picked_up = bool(picked_up and not self.was_picked_up)
+            if not picked_up:
+                self.reacted_for_hold = False
+            elif not falling and not self.reacted_for_hold:
+                now = self.clock()
+                if self.last_reaction is None or now - self.last_reaction >= self.cooldown:
+                    self.pending = True
+                    self.reacted_for_hold = True
+                    self.last_reaction = now
+            self.was_picked_up = bool(picked_up)
+            return newly_picked_up
+
+    def take(self):
+        with self.lock:
+            pending = self.pending
+            self.pending = False
+            return pending
+
+
+class PersonMonitor:
+    """React to a newly visible face, with hysteresis and a cooldown."""
+
+    def __init__(self, clock=None, cooldown=45, absence=3):
+        self.clock = clock or time.monotonic
+        self.cooldown = cooldown
+        self.absence = absence
+        self.present = False
+        self.last_seen = None
+        self.last_reaction = None
+
+    def observe(self, visible):
+        now = self.clock()
+        if visible:
+            newly_visible = not self.present
+            self.present = True
+            self.last_seen = now
+            if newly_visible and (self.last_reaction is None or now - self.last_reaction >= self.cooldown):
+                self.last_reaction = now
+                return True
+        elif self.last_seen is not None and now - self.last_seen >= self.absence:
+            self.present = False
+        return False
+
+
+class NativeReactions:
+    """Enable the SDK's environmental reactions only during safe idle listening."""
+
+    def __init__(self, robot):
+        self.robot = robot
+        self.lock = threading.Lock()
+        self.enabled = False
+
+    def safe(self):
+        robot = self.robot
+        voltage = getattr(robot, "battery_voltage", None)
+        return (voltage is not None and voltage >= 3.5
+                and not any(getattr(robot, flag, False) for flag in
+                            ("is_on_charger", "is_picked_up", "is_falling", "is_cliff_detected", "is_carrying_block")))
+
+    def start(self):
+        with self.lock:
+            if self.enabled:
+                return True
+            if not self.safe():
+                return False
+            self.robot.enable_all_reaction_triggers(True)
+            self.enabled = True
+            return True
+
+    def stop(self):
+        with self.lock:
+            if not self.enabled:
+                return
+            self.robot.enable_all_reaction_triggers(False)
+            self.robot.stop_all_motors()
+            self.enabled = False
+
+    def stop_if_unsafe(self):
+        with self.lock:
+            if self.enabled and not self.safe():
+                self.robot.enable_all_reaction_triggers(False)
+                self.robot.stop_all_motors()
+                self.enabled = False
+                print("Umweltreaktionen: Wegen Akkustand oder Lage angehalten.", file=sys.stderr, flush=True)
+
+
 class MotionControl:
     def __init__(self):
         self.lock = threading.Lock()
@@ -89,6 +190,53 @@ class MotionControl:
     def mark_stopped(self):
         with self.lock:
             self.stopped.set()
+
+
+def gesture_during_speech(robot, control, done, expression):
+    """Make small, interruptible gestures while a spoken answer is active."""
+    from cozmo.util import degrees
+
+    def safe():
+        voltage = getattr(robot, "battery_voltage", None)
+        return (voltage is not None and voltage >= 3.5
+                and not any(getattr(robot, flag, False) for flag in
+                            ("is_on_charger", "is_picked_up", "is_falling", "is_cliff_detected", "is_carrying_block")))
+
+    try:
+        if not safe():
+            return
+        initial_head = robot.head_angle.degrees
+        initial_lift = robot.lift_ratio
+        head_delta = {"talk": 4, "happy": 6, "curious": 5, "thoughtful": -4}[expression]
+        lift_delta = {"talk": 0.08, "happy": 0.15, "curious": 0.06, "thoughtful": 0.04}[expression]
+        step = 0
+        while not done.is_set() and not control.stopped.is_set() and safe():
+            if step % 2 == 0:
+                target = max(-20, min(40, initial_head + (head_delta if step % 4 == 0 else 0)))
+                start = lambda: robot.set_head_angle(degrees(target), max_speed=1.5, in_parallel=True)
+            else:
+                target = max(0.0, min(1.0, initial_lift + (lift_delta if step % 4 == 1 else 0)))
+                start = lambda: robot.set_lift_height(target, max_speed=1.0, in_parallel=True)
+            action = control.start(lambda: None if done.is_set() else start())
+            if action is None:
+                break
+            while action.is_running and not done.wait(0.1):
+                if control.stopped.is_set() or not safe():
+                    break
+            if action.is_running:
+                try:
+                    action.abort()
+                except ValueError:
+                    pass
+            if control.stopped.is_set() or not safe():
+                robot.stop_all_motors()
+                break
+            step += 1
+            done.wait(0.35)
+    except MovementStopped:
+        pass
+    except Exception as exc:
+        print("Sprechgestik nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
 
 
 def find_charger(robot, control=None):
@@ -208,7 +356,7 @@ def move_robot(robot, direction, control=None):
     control.check()
     if direction == "dock":
         return dock_robot(robot, control)
-    if direction not in {"forward", "backward", "left", "right", "spin", "dance", "song", "lift_down"}:
+    if direction not in {"forward", "backward", "left", "right", "forward_left", "forward_right", "spin", "dance", "song", "lift_down", "stamp", "stretch", "rock", "highfive"}:
         raise ValueError("Unbekannte Bewegungsrichtung")
     if robot.is_on_charger:
         return "Bitte setz mich zuerst neben meine Ladestation auf den Boden."
@@ -220,6 +368,14 @@ def move_robot(robot, direction, control=None):
         return dance_and_beatbox(robot, control)
     if direction == "song":
         return sing_childrens_song(robot, control)
+    if direction == "highfive":
+        return high_five(robot, control)
+    if direction == "stamp":
+        return gesture_robot(robot, control, "stamp")["message"]
+    if direction == "stretch":
+        return gesture_robot(robot, control, "stretch")["message"]
+    if direction == "rock":
+        return rock_robot(robot, control)["message"]
     if direction == "lift_down":
         if getattr(robot, "is_carrying_block", False):
             return "Bitte nimm mir zuerst den Würfel ab."
@@ -228,6 +384,22 @@ def move_robot(robot, direction, control=None):
         control.check()
         return "Meine Gabel ist unten." if succeeded else "Meine Gabel konnte ich nicht absenken."
     from cozmo.util import degrees, distance_mm, speed_mmps
+    if direction in {"forward_left", "forward_right"}:
+        side = "links" if direction == "forward_left" else "rechts"
+        angle = 90 if direction == "forward_left" else -90
+        turn = control.start(lambda: robot.turn_in_place(degrees(angle), speed=degrees(45)))
+        if not wait_for_action(robot, turn, timeout=15):
+            control.check()
+            return "Die Drehung hat leider nicht geklappt. Ich bin nicht vorgefahren."
+        control.check()
+        if robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected:
+            return "Ich habe mich gedreht, aber die Weiterfahrt aus Sicherheitsgründen angehalten."
+        drive = control.start(lambda: robot.drive_straight(distance_mm(50), speed_mmps(40), should_play_anim=False))
+        if not wait_for_action(robot, drive, timeout=15):
+            control.check()
+            return "Ich habe mich gedreht, aber die Weiterfahrt hat nicht geklappt."
+        control.check()
+        return f"Ich habe mich nach {side} gedreht und bin ein Stück vorgefahren."
     if direction in {"forward", "backward"}:
         distance = 50 if direction == "forward" else -50
         action = control.start(lambda: robot.drive_straight(distance_mm(distance), speed_mmps(40), should_play_anim=False))
@@ -241,6 +413,434 @@ def move_robot(robot, direction, control=None):
     return {"forward": "Ich bin ein Stück vorgefahren.", "backward": "Ich bin ein Stück zurückgefahren.",
             "left": "Ich habe mich nach links gedreht.", "right": "Ich habe mich nach rechts gedreht.",
             "spin": "Ich habe mich im Kreis gedreht."}[direction]
+
+
+def movement_completed(direction, message):
+    """Only unambiguous SDK results allow another planned movement."""
+    expected = {
+        "forward": "Ich bin ein Stück vorgefahren.",
+        "backward": "Ich bin ein Stück zurückgefahren.",
+        "left": "Ich habe mich nach links gedreht.",
+        "right": "Ich habe mich nach rechts gedreht.",
+        "forward_left": "Ich habe mich nach links gedreht und bin ein Stück vorgefahren.",
+        "forward_right": "Ich habe mich nach rechts gedreht und bin ein Stück vorgefahren.",
+        "spin": "Ich habe mich im Kreis gedreht.",
+        "dance": "Das hat Spaß gemacht!",
+        "stamp": "Ich habe gestampft.",
+        "highfive": "Fist Bump abgeschlossen.",
+    }
+    return expected.get(direction) == message and direction in expected
+
+
+def look_after_movement(robot, control, return_angle):
+    """Reorient after a requested movement and look toward one visible face."""
+    from cozmo.util import degrees
+
+    if not isinstance(return_angle, (int, float)) or not math.isfinite(return_angle) or abs(return_angle) > 180:
+        raise ValueError("Ungültiger Rückblickwinkel")
+
+    def safe():
+        control.check()
+        voltage = robot.battery_voltage
+        return not (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                    or voltage is None or voltage < 3.5)
+
+    def run(action):
+        try:
+            deadline = time.monotonic() + 10
+            while action.is_running:
+                if not safe() or time.monotonic() >= deadline:
+                    action.abort()
+                    robot.stop_all_motors()
+                    return False
+                time.sleep(0.1)
+            control.check()
+            return safe() and not action.has_failed
+        finally:
+            if action.is_running:
+                try:
+                    action.abort()
+                finally:
+                    robot.stop_all_motors()
+
+    if not safe():
+        return {"message": "Ausgelassen: Standort oder Akku erlauben keine Drehung."}
+    faces = list(robot.world.visible_faces)
+    if len(faces) > 1:
+        return {"message": "Ausgelassen: Mehrere Gesichter sind sichtbar."}
+    if not faces and abs(return_angle) >= 1:
+        print("Rückblick: Ich drehe mich ungefähr in meine vorherige Richtung.", file=sys.stderr, flush=True)
+        if not run(control.start(lambda: robot.turn_in_place(degrees(return_angle), speed=degrees(35)))):
+            return {"message": "Angehalten oder fehlgeschlagen."}
+        # Give the SDK a moment to deliver face observations after the turn.
+        time.sleep(0.3)
+        if not safe():
+            return {"message": "Aus Sicherheitsgründen angehalten."}
+        faces = list(robot.world.visible_faces)
+    if len(faces) != 1:
+        return {"message": "Kein einzelnes Gesicht erkannt."}
+    if not safe():
+        return {"message": "Aus Sicherheitsgründen ausgelassen."}
+    success = run(control.start(lambda: robot.turn_towards_face(faces[0])))
+    return {"message": "Ich schaue zur erkannten Person." if success else "Angehalten oder fehlgeschlagen."}
+
+
+def explore_step(robot, control):
+    """Perform one short, supervised autonomous action or pause exploration."""
+    from cozmo.util import degrees, distance_mm, speed_mmps
+
+    def unsafe():
+        control.check()
+        voltage = robot.battery_voltage
+        return (robot.is_on_charger or robot.is_picked_up or robot.is_falling or
+                robot.is_cliff_detected or voltage is None or voltage < 3.5)
+
+    if unsafe():
+        return {"paused": True, "message": "Ich pausiere das Erkunden. Bitte prüfe meinen Standort und Akku."}
+    faces = list(robot.world.visible_faces)
+    if len(faces) > 1:
+        return {"paused": False, "message": "Ich sehe mehrere Gesichter und bleibe kurz stehen."}
+    if faces:
+        action = control.start(lambda: robot.turn_towards_face(faces[0]))
+    else:
+        direction = random.choice(("forward", "left", "right"))
+        if direction == "forward":
+            action = control.start(lambda: robot.drive_straight(distance_mm(50), speed_mmps(25), should_play_anim=False))
+        else:
+            angle = 30 if direction == "left" else -30
+            action = control.start(lambda: robot.turn_in_place(degrees(angle), speed=degrees(30)))
+    deadline = time.monotonic() + 10
+    try:
+        while action.is_running:
+            if unsafe() or time.monotonic() >= deadline:
+                action.abort()
+                robot.stop_all_motors()
+                return {"paused": True, "message": "Ich habe das Erkunden angehalten."}
+            if not faces and list(robot.world.visible_faces):
+                action.abort()
+                robot.stop_all_motors()
+                return {"paused": False, "message": "Ich habe ein Gesicht entdeckt und halte an."}
+            time.sleep(0.1)
+        control.check()
+        if unsafe() or action.has_failed:
+            return {"paused": True, "message": "Ich pausiere das Erkunden. Bitte prüfe meinen Standort und Akku."}
+        return {"paused": False, "message": "Ich habe mich umgeschaut." if faces else "Ich erkunde ein bisschen."}
+    finally:
+        if action.is_running:
+            try:
+                action.abort()
+            finally:
+                robot.stop_all_motors()
+
+
+def high_five(robot, control):
+    """Use the SDK fist-bump animations and look for movement of the lift."""
+    from cozmo.anim import Triggers
+
+    def safe():
+        control.check()
+        voltage = robot.battery_voltage
+        return not (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                    or getattr(robot, "is_carrying_block", False) or voltage is None or voltage < 3.5)
+
+    def perform(start, timeout):
+        if not safe():
+            return False
+        action = control.start(start)
+        try:
+            deadline = time.monotonic() + timeout
+            while action.is_running:
+                if not safe() or time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.1)
+            return safe() and not action.has_failed
+        finally:
+            if action.is_running:
+                try:
+                    action.abort()
+                finally:
+                    robot.stop_all_motors()
+
+    if not safe():
+        return "High Five ausgelassen: Bitte prüfe Standort, Akku und Würfel."
+    def lower_lift():
+        if not safe():
+            return False
+        print("Fist Bump: Gabel wird abgesenkt …", file=sys.stderr, flush=True)
+        return perform(lambda: robot.set_lift_height(0.0, max_speed=1.5), 8)
+
+    print("Fist Bump: Einladungsanimation startet …", file=sys.stderr, flush=True)
+    animation_started = time.monotonic()
+    if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpRequestOnce, ignore_body_track=True), 12):
+        lower_lift()
+        return "Der Fist Bump hat gerade nicht geklappt."
+    print(f"Fist Bump: Einladung beendet ({time.monotonic() - animation_started:.1f} s).", file=sys.stderr, flush=True)
+    baseline = getattr(robot, "lift_ratio", None)
+    if not isinstance(baseline, (int, float)) or not math.isfinite(baseline):
+        lower_lift()
+        return "Ich kann meine Gabelposition für das High Five gerade nicht auslesen."
+    print("Fist Bump: Warte bis zu 8 Sekunden auf eine leichte Gabelbewegung …", file=sys.stderr, flush=True)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if not safe():
+            return "High Five angehalten: Bitte stell mich sicher ab."
+        position = getattr(robot, "lift_ratio", None)
+        if isinstance(position, (int, float)) and math.isfinite(position) and abs(position - baseline) >= 0.05:
+            print("Fist Bump: Gabelbewegung erkannt; Erfolgsanimation startet …", file=sys.stderr, flush=True)
+            if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpSuccess, ignore_body_track=True), 12):
+                lower_lift()
+                return "Ich habe eine Gabelbewegung erkannt, aber die High-Five-Animation hat nicht geklappt."
+            if not lower_lift():
+                return "Fist Bump erkannt, aber meine Gabel konnte ich nicht absenken."
+            return "Fist Bump abgeschlossen."
+        time.sleep(0.1)
+    if not lower_lift():
+        return "Meine Gabel konnte ich nicht absenken."
+    return "Lass mich nicht hängen! Versuch es noch einmal."
+
+
+def gesture_robot(robot, control, kind):
+    """Make an interruptible expressive gesture with the lift and head."""
+    from cozmo.anim import Triggers
+    from cozmo.util import degrees
+
+    def unsafe():
+        control.check()
+        voltage = robot.battery_voltage
+        return (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                or getattr(robot, "is_carrying_block", False) or voltage is None or voltage < 3.5)
+
+    def wait(actions, timeout):
+        try:
+            deadline = time.monotonic() + timeout
+            while any(action.is_running for action in actions):
+                if unsafe() or time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.1)
+            control.check()
+            return not unsafe()
+        finally:
+            running = [action for action in actions if action.is_running]
+            for action in running:
+                try:
+                    action.abort()
+                except ValueError:
+                    pass
+            if running:
+                robot.stop_all_motors()
+
+    if kind == "stamp":
+        trigger = Triggers.CodeLabFrustrated
+        poses = ((1.0, 25), (0.0, 5), (1.0, 25), (0.0, 5))
+        label, success, lift_speed = "Stampfen", "Ich habe gestampft.", 2.0
+    elif kind == "stretch":
+        trigger = Triggers.CodeLabCurious
+        poses = ((0.0, 5), (1.0, 30), (0.3, 15))
+        label, success, lift_speed = "Strecken", "Ich habe mich gestreckt.", 0.8
+    elif kind == "arm":
+        trigger = Triggers.CodeLabCurious
+        poses = ((1.0, 20), (0.0, 10))
+        label, success, lift_speed = "Gabelbewegung", "Ich habe meine Gabel bewegt.", 1.4
+    else:
+        raise ValueError("Unbekannte Geste")
+    if unsafe():
+        return {"message": f"{label} ausgelassen: Bitte prüfe Standort, Akku und Würfel."}
+    animation = control.start(lambda: robot.play_anim_trigger(
+        trigger, ignore_body_track=True, ignore_head_track=True, ignore_lift_track=True))
+    if not wait([animation], 12) or animation.has_failed:
+        return {"failed": True, "message": f"{label} angehalten oder fehlgeschlagen."}
+    for height, angle in poses:
+        if unsafe():
+            return {"failed": True, "message": f"{label} angehalten."}
+        actions = []
+        try:
+            lift = control.start(lambda: robot.set_lift_height(height, max_speed=lift_speed))
+            actions.append(lift)
+            if unsafe():
+                return {"failed": True, "message": f"{label} angehalten."}
+            head = control.start(lambda: robot.set_head_angle(degrees(angle), in_parallel=True))
+            actions.append(head)
+            if not wait(actions, 8):
+                return {"failed": True, "message": f"{label} angehalten."}
+            for action, motion_part in ((lift, "lift"), (head, "head")):
+                if not action.has_failed:
+                    continue
+                control.check()
+                if getattr(action, "failure_reason", (None, None))[0] != "tracks_locked" or unsafe():
+                    return {"failed": True, "message": f"Kopf oder Gabel konnten bei {label} nicht bewegt werden."}
+                if motion_part == "lift":
+                    retry = control.start(lambda: robot.set_lift_height(height, max_speed=lift_speed))
+                else:
+                    retry = control.start(lambda: robot.set_head_angle(degrees(angle)))
+                actions.append(retry)
+                if not wait([retry], 8) or retry.has_failed:
+                    control.check()
+                    return {"failed": True, "message": f"Kopf oder Gabel konnten bei {label} nicht bewegt werden."}
+        finally:
+            running = [action for action in actions if action.is_running]
+            for action in running:
+                try:
+                    action.abort()
+                except ValueError:
+                    pass
+            if running:
+                robot.stop_all_motors()
+    return {"message": success}
+
+
+def rock_robot(robot, control):
+    """Rock forward and back in four small, interruptible wheel movements."""
+    from cozmo.util import distance_mm, speed_mmps
+
+    def unsafe():
+        control.check()
+        voltage = robot.battery_voltage
+        return (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                or getattr(robot, "is_carrying_block", False) or voltage is None or voltage < 3.5)
+
+    if unsafe():
+        return {"message": "Wippen ausgelassen: Bitte prüfe Standort, Akku und Würfel."}
+    for distance in (10, -10, 10, -10):
+        if unsafe():
+            return {"failed": True, "message": "Ich habe das Wippen angehalten."}
+        action = control.start(lambda: robot.drive_straight(distance_mm(distance), speed_mmps(25), should_play_anim=False))
+        try:
+            deadline = time.monotonic() + 5
+            while action.is_running:
+                if unsafe() or time.monotonic() >= deadline:
+                    action.abort()
+                    robot.stop_all_motors()
+                    return {"failed": True, "message": "Ich habe das Wippen angehalten."}
+                time.sleep(0.1)
+            control.check()
+            if unsafe() or action.has_failed:
+                return {"failed": True, "message": "Ich habe das Wippen angehalten."}
+        finally:
+            if action.is_running:
+                try:
+                    action.abort()
+                finally:
+                    robot.stop_all_motors()
+    return {"message": "Ich habe vor und zurück gewippt."}
+
+
+def pickup_reaction(robot, control, trigger):
+    """Try a face and a spoken complaint without letting either stall the session."""
+    face_failed = False
+    print("Hochheben: Gesichtsausdruck startet …", file=sys.stderr, flush=True)
+    try:
+        animation = control.start(lambda: robot.play_anim_trigger(
+            trigger, ignore_body_track=True, ignore_head_track=True, ignore_lift_track=True))
+        if not wait_for_action(robot, animation, timeout=4):
+            face_failed = True
+            print("Hochheben: Gesichtsausdruck fehlgeschlagen; versuche den Spruch.", file=sys.stderr, flush=True)
+        control.check()
+    except (MovementStopped, SDKDisconnected):
+        raise
+    except Exception as exc:
+        face_failed = True
+        print("Hochheben: Gesichtsausdruck nicht verfügbar (" + type(exc).__name__ + "); versuche den Spruch.", file=sys.stderr, flush=True)
+
+    control.check()
+    phrase = random.choice(("Hey! Setz mich wieder runter!", "What the fuck? Ich bin doch kein Paket!",
+                            "He! Meine Ketten gehören auf den Boden!"))
+    print("Hochheben: Spruch startet …", file=sys.stderr, flush=True)
+    try:
+        action = control.start(lambda: robot.say_text(phrase, use_cozmo_voice=True))
+        if not wait_for_action(robot, action, timeout=8):
+            control.check()
+            return {"failed": True, "message": "Der Spruch beim Hochheben hat nicht geklappt."}
+        control.check()
+    except (MovementStopped, SDKDisconnected):
+        raise
+    except Exception as exc:
+        print("Hochheben: Spruch nicht verfügbar (" + type(exc).__name__ + ").", file=sys.stderr, flush=True)
+        return {"failed": True, "message": "Die Reaktion beim Hochheben konnte nicht vollständig ausgeführt werden."}
+    return {"failed": False, "message": "Spruch abgeschlossen; Gesichtsausdruck ausgelassen." if face_failed else "Reaktion abgeschlossen."}
+
+
+def idle_step(robot, control, kind):
+    """Perform one brief, interruptible idle action."""
+    if kind in {"stamp", "stretch", "arm"}:
+        return gesture_robot(robot, control, kind)
+    if kind == "rock":
+        return rock_robot(robot, control)
+    from cozmo.anim import Triggers
+    from cozmo.util import degrees
+
+    control.check()
+    if kind == "pickup":
+        return pickup_reaction(robot, control, Triggers.CodeLabFrustrated)
+    if kind in {"grumble", "wtf"}:
+        animation = control.start(lambda: robot.play_anim_trigger(
+            Triggers.CodeLabFrustrated, ignore_body_track=True, ignore_head_track=True, ignore_lift_track=True))
+        try:
+            if not wait_for_action(robot, animation, timeout=12):
+                control.check()
+                return {"failed": True, "message": "Das Schimpfen hat gerade nicht geklappt."}
+            control.check()
+        finally:
+            if animation.is_running:
+                try:
+                    animation.abort()
+                finally:
+                    robot.stop_all_motors()
+        if kind == "wtf":
+            phrase = "What the fuck?"
+        else:
+            phrase = random.choice(("Ach, verflixt noch mal!", "So ein Quatsch!", "Mensch, ist das langweilig!", "What the fuck?"))
+        action = control.start(lambda: robot.say_text(phrase, use_cozmo_voice=True))
+    elif kind == "hum":
+        action = control.start(lambda: robot.say_text("Hm, hm, hmm.", use_cozmo_voice=True))
+    elif kind == "comment":
+        phrase = random.choice(("Piep! Ich bin noch da!", "Ich übe mein freundlichstes Robotergesicht!",
+                                "Hallo? Bin ich hier der einzige Roboter mit Terminen?",
+                                "Ich glaube, meine Räder schlafen gleich ein!",
+                                "Was für ein ruhiger Tag für einen Roboter."))
+        action = control.start(lambda: robot.say_text(phrase, use_cozmo_voice=True))
+    elif kind in {"blink", "curious", "happy", "sneeze", "sleep"}:
+        if kind == "sleep":
+            action = control.start(lambda: robot.play_anim_trigger(
+                Triggers.CodeLabSleep, loop_count=3, ignore_body_track=True,
+                ignore_head_track=True, ignore_lift_track=True))
+        else:
+            trigger = getattr(Triggers, {"blink": "CodeLabBlink", "curious": "CodeLabCurious",
+                                         "happy": "CodeLabHappy", "sneeze": "CodeLabSneeze"}[kind])
+            action = control.start(lambda: robot.play_anim_trigger(
+                trigger, ignore_body_track=True, ignore_head_track=True, ignore_lift_track=True))
+    elif kind in {"head_up", "head_down"}:
+        voltage = robot.battery_voltage
+        if (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                or voltage is None or voltage < 3.5):
+            return {"message": "Kopfbewegung ausgelassen: Ladestation, Lage oder Akkustand erlauben sie gerade nicht."}
+        angle = 20 if kind == "head_up" else 0
+        action = control.start(lambda: robot.set_head_angle(degrees(angle)))
+    else:
+        raise ValueError("Unbekannte Leerlaufaktion")
+    try:
+        if kind in {"head_up", "head_down"}:
+            deadline = time.monotonic() + 8
+            while action.is_running:
+                control.check()
+                if (robot.is_on_charger or robot.is_picked_up or robot.is_falling or robot.is_cliff_detected
+                        or robot.battery_voltage is None or robot.battery_voltage < 3.5
+                        or time.monotonic() >= deadline):
+                    action.abort()
+                    robot.stop_all_motors()
+                    return {"failed": True, "message": "Ich habe meine Bewegung angehalten."}
+                time.sleep(0.1)
+            control.check()
+            succeeded = not action.has_failed
+        else:
+            succeeded = wait_for_action(robot, action, timeout=45 if kind == "sleep" else 12)
+            control.check()
+        return {"failed": not succeeded, "message": "" if succeeded else "Meine kleine Aktion hat nicht geklappt."}
+    finally:
+        if action.is_running:
+            try:
+                action.abort()
+            finally:
+                robot.stop_all_motors()
 
 
 def sing_childrens_song(robot, control):
@@ -390,11 +990,13 @@ def robot_capability(robot, name, value=None):
     if name == "battery":
         voltage = robot.battery_voltage
         if voltage is None:
-            return {"message": "Meinen Akkustand kann ich gerade nicht auslesen.", "low": False}
+            return {"message": "Meinen Akkustand kann ich gerade nicht auslesen.", "low": False,
+                    "voltage": None, "charging": False, "on_charger": robot.is_on_charger}
         charging = robot.is_charging
         low = voltage < 3.5 and not robot.is_on_charger
         state = " Ich lade gerade." if charging else (" Mein Akku ist niedrig." if low else "")
-        return {"message": f"Mein Akku hat {voltage:.1f} Volt.".replace(".", ",", 1) + state, "low": low}
+        return {"message": f"Mein Akku hat {voltage:.1f} Volt.".replace(".", ",", 1) + state, "low": low,
+                "voltage": voltage, "charging": charging, "on_charger": robot.is_on_charger}
     if name in {"look", "auto_look", "identify", "enroll", "forget_face"}:
         faces = list(robot.world.visible_faces)
         if not faces and name != "auto_look":
@@ -423,7 +1025,7 @@ def robot_capability(robot, name, value=None):
             return {"message": "Ich sehe kein einzelnes Gesicht. Bitte geh allein und gut beleuchtet nah vor meine Kamera."}
         face = faces[0]
         if name == "identify":
-            return {"message": f"Ich glaube, du bist {face.name}." if face.name else "Ich sehe dich, kenne deinen Namen aber noch nicht."}
+            return {"message": f"Ich glaube, du bist {face.name}." if face.name else "Ich sehe dich, kenne deinen Namen aber noch nicht.", "name": face.name or None}
         if name == "forget_face":
             if not face.name:
                 return {"message": "Für dieses Gesicht habe ich keinen Namen gespeichert."}
@@ -490,7 +1092,42 @@ def serve(robot):
     listening_head_action = None
     requests = queue.Queue()
     speech_lock = threading.Lock()
-    speech_state = {"active": False, "action": None, "interrupted": False, "motion": None}
+    speech_state = {"active": False, "action": None, "interrupted": False, "motion": None,
+                    "pending_explore": None, "pickup_interrupted": False}
+    pickup_monitor = PickupMonitor()
+    person_monitor = PersonMonitor()
+    face_warning = False
+    pickup_shutdown = threading.Event()
+    native_reactions = NativeReactions(robot)
+
+    def watch_pickup():
+        warned = False
+        reaction_warned = False
+        while not pickup_shutdown.wait(0.2):
+            try:
+                native_reactions.stop_if_unsafe()
+            except Exception as exc:
+                if not reaction_warned:
+                    print("Umweltreaktionen konnten nicht sicher angehalten werden: " + type(exc).__name__, file=sys.stderr, flush=True)
+                    reaction_warned = True
+            try:
+                newly_picked = pickup_monitor.update(bool(getattr(robot, "is_picked_up", False)),
+                                                     bool(getattr(robot, "is_falling", False)))
+                if not newly_picked:
+                    continue
+                with speech_lock:
+                    motion = speech_state["motion"] if speech_state["active"] else speech_state["pending_explore"]
+                    if motion is not None:
+                        speech_state["pickup_interrupted"] = True
+                        if speech_state["active"]:
+                            speech_state["interrupted"] = True
+                        motion.mark_stopped()
+                if motion is not None:
+                    motion.stop(robot)
+            except Exception as exc:
+                if not warned:
+                    print("Hochhebeerkennung fehlgeschlagen: " + type(exc).__name__, file=sys.stderr, flush=True)
+                    warned = True
 
     def read_requests():
         for line in sys.stdin:
@@ -503,11 +1140,14 @@ def serve(robot):
                 requests.put(line)
                 continue
             if request.get("type") != "interrupt":
+                if request.get("type") in {"explore", "idle", "look_after_move"}:
+                    with speech_lock:
+                        speech_state["pending_explore"] = MotionControl()
                 requests.put(line)
                 continue
             with speech_lock:
                 action = speech_state["action"] if speech_state["active"] else None
-                motion = speech_state["motion"] if speech_state["active"] else None
+                motion = speech_state["motion"] if speech_state["active"] else speech_state["pending_explore"]
                 if speech_state["active"]:
                     speech_state["interrupted"] = True
                 if motion is not None:
@@ -526,6 +1166,8 @@ def serve(robot):
         requests.put(None)
 
     threading.Thread(target=read_requests, daemon=True).start()
+    pickup_thread = threading.Thread(target=watch_pickup, daemon=True)
+    pickup_thread.start()
     send({"status": "ready"})
     while True:
         line = requests.get()
@@ -535,24 +1177,66 @@ def serve(robot):
             request = json.loads(line)
             if request.get("type") == "close":
                 break
-            if request.get("type") == "move":
-                motion = MotionControl()
+            if request.get("type") == "pickup_poll":
+                person = False
+                if request.get("watch_faces"):
+                    try:
+                        person = person_monitor.observe(next(iter(robot.world.visible_faces), None) is not None)
+                        face_warning = False
+                    except Exception as exc:
+                        if not face_warning:
+                            print("Gesichtserkennung nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
+                            face_warning = True
+                send({"ok": True, "pickup": pickup_monitor.take(), "person": person})
+                continue
+            if request.get("type") == "reactions_start":
+                enabled = native_reactions.start()
+                print("Umweltreaktionen: " + ("aktiv." if enabled else "wegen Akkustand oder Lage pausiert."), file=sys.stderr, flush=True)
+                send({"ok": True, "enabled": enabled})
+                continue
+            if request.get("type") == "reactions_stop":
+                native_reactions.stop()
+                send({"ok": True})
+                continue
+            if request.get("type") in {"move", "explore", "idle", "look_after_move"}:
                 with speech_lock:
-                    speech_state.update(active=True, action=None, interrupted=False, motion=motion)
+                    motion = speech_state["pending_explore"] if request.get("type") in {"explore", "idle", "look_after_move"} else MotionControl()
+                    if request.get("type") in {"explore", "idle", "look_after_move"}:
+                        speech_state["pending_explore"] = None
+                    was_pending_pickup = speech_state["pickup_interrupted"] and motion.stopped.is_set()
+                    speech_state.update(active=True, action=None, interrupted=False, motion=motion,
+                                        pickup_interrupted=was_pending_pickup)
                 try:
                     try:
-                        message = move_robot(robot, request.get("direction"), motion)
+                        if request.get("type") == "explore":
+                            result = explore_step(robot, motion)
+                            message = result["message"]
+                        elif request.get("type") == "idle":
+                            result = idle_step(robot, motion, request.get("kind"))
+                            message = result["message"]
+                        elif request.get("type") == "look_after_move":
+                            result = look_after_movement(robot, motion, request.get("return_angle"))
+                            message = result["message"]
+                        else:
+                            result = {}
+                            message = move_robot(robot, request.get("direction"), motion)
                     except MovementStopped:
+                        result = {}
                         message = "Angehalten."
                     with speech_lock:
                         was_interrupted = motion.stopped.is_set()
+                        pickup_interrupted = speech_state["pickup_interrupted"]
                         speech_state.update(active=False, motion=None)
                     if was_interrupted:
                         message = "Angehalten."
-                    send({"ok": True, "message": message, "interrupted": was_interrupted})
+                    if request.get("type") == "move":
+                        result["completed"] = not was_interrupted and movement_completed(request.get("direction"), message)
+                    if was_interrupted and pickup_interrupted:
+                        result["interrupt_reason"] = "pickup"
+                    send({"ok": True, **result, "message": message, "interrupted": was_interrupted})
                 finally:
                     with speech_lock:
-                        speech_state.update(active=False, motion=None)
+                        speech_state.update(active=False, motion=None, pickup_interrupted=False)
                 continue
             if request.get("type") == "capability":
                 response = robot_capability(robot, request.get("name"), request.get("value"))
@@ -599,9 +1283,22 @@ def serve(robot):
             if request.get("type") != "say" or not isinstance(request.get("text"), str):
                 send({"ok": False, "error": "Unbekannter SDK-Befehl."})
                 continue
+            expression = request.get("expression")
+            if expression is not None and expression not in {"talk", "happy", "curious", "thoughtful"}:
+                raise ValueError("Unbekannte Sprechgestik")
+            speech_motion = MotionControl() if expression else None
             with speech_lock:
-                speech_state.update(active=True, action=None, interrupted=False, motion=None)
+                speech_state.update(active=True, action=None, interrupted=False, motion=speech_motion, pickup_interrupted=False)
             try:
+                delay = request.get("delay", 0)
+                if not isinstance(delay, (int, float)) or not 0 <= delay <= 2:
+                    raise ValueError("Ungültige Sprechpause")
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    with speech_lock:
+                        if speech_state["interrupted"]:
+                            break
+                    time.sleep(min(0.05, max(0, deadline - time.monotonic())))
                 for segment in split_text(speech_text(request["text"])):
                     with speech_lock:
                         if speech_state["interrupted"]:
@@ -609,7 +1306,21 @@ def serve(robot):
                         # Slightly slower speech improves intelligibility while keeping Cozmo's voice.
                         action = robot.say_text(segment, use_cozmo_voice=True, duration_scalar=1.12)
                         speech_state["action"] = action
-                    action.wait_for_completed(timeout=60)
+                    gestures_done = threading.Event()
+                    gesture_thread = None
+                    if speech_motion:
+                        gesture_thread = threading.Thread(target=gesture_during_speech,
+                                                          args=(robot, speech_motion, gestures_done, expression), daemon=True)
+                        gesture_thread.start()
+                    try:
+                        action.wait_for_completed(timeout=60)
+                    finally:
+                        gestures_done.set()
+                        if gesture_thread:
+                            gesture_thread.join(timeout=3)
+                            if gesture_thread.is_alive():
+                                speech_motion.stop(robot)
+                                raise RuntimeError("Sprechgestik konnte nicht rechtzeitig beendet werden.")
                     with speech_lock:
                         speech_state["action"] = None
                         interrupted = speech_state["interrupted"]
@@ -619,14 +1330,21 @@ def serve(robot):
                         raise RuntimeError("Cozmo konnte die Sprachausgabe nicht ausführen.")
                 with speech_lock:
                     interrupted = speech_state["interrupted"]
-                send({"ok": True, "interrupted": interrupted})
+                    pickup_interrupted = speech_state["pickup_interrupted"]
+                response = {"ok": True, "interrupted": interrupted}
+                if interrupted and pickup_interrupted:
+                    response["interrupt_reason"] = "pickup"
+                send(response)
             finally:
                 with speech_lock:
-                    speech_state.update(active=False, action=None)
+                    speech_state.update(active=False, action=None, motion=None, pickup_interrupted=False)
         except SDKDisconnected as exc:
             send({"ok": False, "error": str(exc)})
         except Exception as exc:
             send({"ok": False, "error": "SDK-Befehl fehlgeschlagen: " + type(exc).__name__})
+    pickup_shutdown.set()
+    pickup_thread.join(timeout=1)
+    native_reactions.stop()
 
 
 def main():
@@ -638,4 +1356,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from .terminal_log import TimestampStream
+
+    sys.stderr = TimestampStream(sys.stderr)
     main()

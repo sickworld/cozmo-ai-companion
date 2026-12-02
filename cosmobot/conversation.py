@@ -1,17 +1,29 @@
 """Conversation history and the OpenAI Responses API adapter."""
 
+import json
 import os
 from pathlib import Path
 
 PERSONA = (
     "Der Bot hat lokale Befehle fuer Gesichter, Kamera und Bewegung. "
-    "Wenn du nicht weisst, ob etwas ausgefuehrt wurde, frage nach. "
+    "Eine normale Dialogantwort löst keine Roboteraktion aus. Behaupte keine Ausführung, "
+    "wenn du keine bestätigte Rückmeldung dazu erhalten hast. "
     "Du bist Cozmo, ein freundlicher kleiner Roboter. Antworte auf Deutsch, "
     "natürlich und meist in ein bis zwei kurzen Sätzen. Behaupte nicht, "
     "etwas gesehen, gehört oder getan zu haben, wenn es dir nicht mitgeteilt wurde. "
     "Formuliere gut vorlesbar, verwende möglichst einfache deutsche Wörter und "
     "schreibe Abkürzungen aus. Verwende keine Emoojis, denn deine Antworten werden vorgelesen."
 )
+
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string"},
+        "expression": {"type": "string", "enum": ["talk", "happy", "curious", "thoughtful"]},
+    },
+    "required": ["answer", "expression"],
+    "additionalProperties": False,
+}
 
 
 class OpenAIConversation:
@@ -22,6 +34,7 @@ class OpenAIConversation:
         self.history = []
         self.memory = memory
         self.recognized_name = None
+        self.last_expression = "talk"
 
     def reply(self, text):
         messages = self.history + [{"role": "user", "content": text}]
@@ -34,12 +47,29 @@ class OpenAIConversation:
             instructions += "\nDie lokale Gesichtserkennung vermutet, dass " + self.recognized_name + " zu sehen ist; sie kann sich irren."
         response = self.client.responses.create(
             model=self.model,
-            instructions=instructions,
+            instructions=instructions + " Wähle passend zur Antwort eine dezente Körpersprache: talk, happy, curious oder thoughtful.",
             input=messages,
+            text={"format": {"type": "json_schema", "name": "cozmo_reply", "strict": True, "schema": REPLY_SCHEMA}},
             max_output_tokens=350,
             store=False,
         )
-        answer = response.output_text.strip()
+        raw = response.output_text.strip()
+        self.last_expression = "talk"
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            result = None
+        if isinstance(result, dict):
+            answer = result.get("answer", "")
+            expression = result.get("expression")
+            if not isinstance(answer, str) or expression not in REPLY_SCHEMA["properties"]["expression"]["enum"]:
+                raise RuntimeError("Das Modell hat eine ungültige Antwort zurückgegeben.")
+            self.last_expression = expression
+            answer = answer.strip()
+        elif raw.startswith("{"):
+            raise RuntimeError("Das Modell hat eine ungültige Antwort zurückgegeben.")
+        else:
+            answer = raw
         if not answer:
             raise RuntimeError("Das Modell hat keine Textantwort zurückgegeben.")
         self.history = (messages + [{"role": "assistant", "content": answer}])[-2 * self.max_turns:]

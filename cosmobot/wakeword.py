@@ -12,12 +12,27 @@ import sys
 import time
 import wave
 
+from .audio_input import OverflowGuard, input_device, input_stream
+from .voice import NoSpeechDetected
+
 MODEL = Path(__file__).resolve().parent.parent / ".models" / "vosk-model-small-de-0.15"
 WAKE = re.compile(r"\b(?:hallo|hey)\s+(?:cozmo|cosmo|kosmo|kosmos|cosmos)\b", re.IGNORECASE)
 
 
 class IdleTick(Exception):
     """Return control periodically for local status checks."""
+
+
+class ExplorationStopped(Exception):
+    """The stop word was heard while exploration was waiting."""
+
+
+class PickupDetected(Exception):
+    """The SDK reported that Cozmo was picked up."""
+
+
+class PersonDetected(Exception):
+    """Cozmo saw a face while waiting for the wake phrase."""
 
 
 def strip_wake(text):
@@ -38,8 +53,14 @@ class WakeListener:
         vosk.SetLogLevel(-1)
         self.model = vosk.Model(str(MODEL))
         self.vosk = vosk
+        try:
+            device = sounddevice.query_devices(input_device(sounddevice), kind="input")
+            print(f"Mikrofon: {device['name']}", flush=True)
+        except Exception:
+            # The stream provides the actual error if the selected device is unavailable.
+            pass
 
-    def listen(self, seconds, on_wake=None, idle_seconds=None):
+    def listen(self, seconds, on_wake=None, idle_seconds=None, stop_exploration=False, on_idle_check=None):
         rate = 16000
         block_size = rate // 10
         threshold = int(os.environ.get("COSMOBOT_MIC_THRESHOLD", "140"))
@@ -50,23 +71,37 @@ class WakeListener:
         captured = None
         silent = 0
         started = time.monotonic()
-        with self.sounddevice.RawInputStream(samplerate=rate, blocksize=block_size, channels=1, dtype="int16") as stream:
+        overflows = OverflowGuard()
+        with input_stream(self.sounddevice, rate, block_size) as stream:
             while True:
                 data, overflow = stream.read(block_size)
                 if overflow:
-                    raise RuntimeError("Mikrofonaufnahme überlastet. Bitte erneut starten.")
+                    if captured is not None:
+                        print("Mikrofonaufnahme unterbrochen. Bitte das Aktivierungswort und die Frage wiederholen.", file=sys.stderr, flush=True)
+                        raise NoSpeechDetected("Mikrofonaufnahme unterbrochen.")
+                    overflows.record()
+                    # Do not join audio or recognition state across a missing block.
+                    preroll.clear()
+                    recognizer = self.vosk.KaldiRecognizer(self.model, rate)
                 block = bytes(data)
                 if captured is None:
                     if idle_seconds is not None and time.monotonic() - started >= idle_seconds:
+                        if on_idle_check:
+                            on_idle_check()
                         raise IdleTick()
                     preroll.append(block)
                     finished = recognizer.AcceptWaveform(block)
                     result = json.loads(recognizer.Result() if finished else recognizer.PartialResult())
-                    if WAKE.search(result.get("text" if finished else "partial", "")):
+                    recognized = result.get("text" if finished else "partial", "")
+                    if stop_exploration and re.search(r"\b(?:stopp|stop)\b", recognized, re.IGNORECASE):
+                        raise ExplorationStopped()
+                    if WAKE.search(recognized):
                         captured = list(preroll)
                         print("Aktiviert – ich höre zu …", flush=True)
                         if on_wake:
                             on_wake()
+                    elif on_idle_check:
+                        on_idle_check()
                     continue
                 captured.append(block)
                 samples = array("h")
@@ -75,7 +110,7 @@ class WakeListener:
                     samples.byteswap()
                 rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
                 silent = silent + 1 if rms < threshold else 0
-                if silent >= 12 or len(captured) >= seconds * 10 + len(preroll):
+                if silent >= 8 or len(captured) >= seconds * 10 + len(preroll):
                     break
         recording = io.BytesIO()
         recording.name = "aufnahme.wav"
@@ -94,7 +129,7 @@ class WakeListener:
         grammar = json.dumps(["stopp", "stop", "[unk]"], ensure_ascii=False)
         recognizer = self.vosk.KaldiRecognizer(self.model, rate, grammar)
         consecutive_matches = 0
-        with self.sounddevice.RawInputStream(samplerate=rate, blocksize=block_size, channels=1, dtype="int16") as stream:
+        with input_stream(self.sounddevice, rate, block_size) as stream:
             while not stop_event.is_set():
                 data, overflow = stream.read(block_size)
                 if overflow:
@@ -105,4 +140,26 @@ class WakeListener:
                 consecutive_matches = consecutive_matches + 1 if words in (["stopp"], ["stop"]) else 0
                 if consecutive_matches and (finished or consecutive_matches >= 2):
                     on_stop()
+                    return
+
+    def listen_for_exploration_interrupt(self, stop_event, on_interrupt):
+        """Interrupt an autonomous action for the stop or wake word."""
+        rate = 16000
+        block_size = rate // 10
+        recognizer = self.vosk.KaldiRecognizer(self.model, rate)
+        last_reason = None
+        consecutive = 0
+        with input_stream(self.sounddevice, rate, block_size) as stream:
+            while not stop_event.is_set():
+                data, overflow = stream.read(block_size)
+                if overflow:
+                    raise RuntimeError("Mikrofonaufnahme überlastet.")
+                finished = recognizer.AcceptWaveform(bytes(data))
+                result = json.loads(recognizer.Result() if finished else recognizer.PartialResult())
+                text = result.get("text" if finished else "partial", "")
+                reason = "stop" if re.search(r"\b(?:stopp|stop)\b", text, re.IGNORECASE) else ("wake" if WAKE.search(text) else None)
+                consecutive = consecutive + 1 if reason and reason == last_reason else (1 if reason else 0)
+                last_reason = reason
+                if reason and (finished or consecutive >= 2):
+                    on_interrupt(reason)
                     return

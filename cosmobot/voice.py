@@ -8,6 +8,8 @@ import wave
 from array import array
 from collections import deque
 
+from .audio_input import OverflowGuard, input_stream
+
 
 class NoSpeechDetected(RuntimeError):
     pass
@@ -25,14 +27,20 @@ def record_wav(seconds, sounddevice, sample_rate=16000, wait_seconds=None, on_re
     threshold = int(os.environ.get("COSMOBOT_MIC_THRESHOLD", "140"))
     if not 1 <= threshold <= 32767:
         raise RuntimeError("COSMOBOT_MIC_THRESHOLD muss zwischen 1 und 32767 liegen.")
-    with sounddevice.RawInputStream(samplerate=sample_rate, blocksize=block_size, channels=1, dtype="int16") as stream:
+    overflows = OverflowGuard()
+    with input_stream(sounddevice, sample_rate, block_size) as stream:
         if on_ready:
             on_ready()
         max_blocks = math.ceil((seconds + (wait_seconds or 0)) * 10)
         for index in range(max_blocks):
             data, overflowed = stream.read(block_size)
             if overflowed:
-                raise RuntimeError("Mikrofonaufnahme überlastet. Bitte erneut versuchen.")
+                if heard_speech:
+                    print("Mikrofonaufnahme unterbrochen. Bitte wiederholen.", file=sys.stderr, flush=True)
+                    raise NoSpeechDetected("Mikrofonaufnahme unterbrochen.")
+                overflows.record()
+                blocks.clear()
+                recent_activity.clear()
             block = bytes(data)
             blocks.append(block)
             samples = array("h")

@@ -4,11 +4,37 @@
 
 Ein Sprachdialog für Anki Cozmo: Das Mac-Mikrofon erkennt das Aktivierungswort lokal, OpenAI transkribiert und beantwortet die Frage, und Cozmo spricht die Antwort. Der Roboter selbst hat kein Mikrofon. Fahrbefehle, Kamera, Akku und Gesichtserkennung verwenden das offizielle SDK.
 
-**Stand:** Der Dialog wurde mit Cozmo, dem Mac-Mikrofon, OpenAI und dem offiziellen SDK über die iPhone-App erfolgreich getestet. Das SDK nutzt Cozmos eigene Stimme. Alternativ gibt es einen direkten WLAN-Modus mit PyCozmo; dort wurden gelegentliche Audioaussetzer beobachtet. Der Adapter setzt einen Cozmo voraus, keinen Vector.
+**Hardwarestand:** Sprachdialog, kurze Fahrten, Andocken und die Unterbrechung der Sprachausgabe wurden in einer früheren Fassung mit Cozmo und dem offiziellen SDK getestet. Tanz und Beatbox wurden später ebenfalls erfolgreich ausprobiert. Der Adapter unterstützt Cozmo, nicht Vector.
 
-Sprachdialog, kurze Fahrten, Andocken und die Unterbrechung der Sprachausgabe wurden in einer früheren Fassung mit Hardware getestet. Die neueren Änderungen für Bewegungs-Stopp, Kamerafragen, Gesichtseinlernen und automatische Warnungen sind automatisiert geprüft, benötigen aber noch weitere Hardwaretests. Besonders die überarbeitete Andockfahrt nach einem Stopp muss erneut auf dem Gerät geprüft werden.
+**Noch am Gerät testen:** Bewegungsstopp, die überarbeitete Andockfahrt, Kamerafragen, Gesichtseinlernen, Akkuwarnungen, Kinderlied, Erkundungsmodus, Leerlaufaktionen und humorvolle Reaktionen. Automatisierte Tests ersetzen keinen Hardwaretest.
 
-Die [Recherche und der Umsetzungsplan](PLAN.md) dokumentieren Grundlagen und offene Punkte.
+## Schnellstart
+
+Nach der einmaligen [Einrichtung](#einrichten):
+
+1. Cozmo auf seine angeschlossene Ladestation stellen.
+2. iPhone oder iPad mit Cozmos WLAN und per USB mit dem Mac verbinden.
+3. Die Cozmo-App öffnen und in den Einstellungen **Enable SDK** auswählen. Die App geöffnet lassen.
+4. Im Projektordner `./start.sh` ausführen und nach „Bereit“ **„Hey Cozmo“** sagen. Mit **Ctrl+C** beenden.
+
+Cozmo selbst hat kein Mikrofon. Sprich in Richtung des ausgewählten Mac-Mikrofons; der Name erscheint beim Start im Terminal.
+
+## Was Cozmo kann
+
+| Beispiel | Funktion |
+| --- | --- |
+| „Hey Cozmo, wie geht es dir?“ | Deutscher Sprachdialog über OpenAI |
+| „Fahr vor“, „links“, „fahr nach rechts“ | Kurze Fahrten und Drehungen |
+| „Tanz und beatboxe“, „stampf mal“ | Bewegungen und Ausdrücke |
+| „Streck dich“, „wipp mal“ | Strecken oder kurzes Vor- und Zurückwippen |
+| „Erkunde ein bisschen“, „sei ruhig“ | Erkundungsmodus und Leerlaufaktionen steuern |
+| „Was siehst du?“, „wer bin ich?“ | Kamerabild beschreiben oder Gesicht abfragen |
+| „Wie viel Akku hast du?“ | Akkuspannung über das SDK auslesen |
+| „Erzähl mir einen Witz“, „schimpf mal“ | Witz mit Lachen oder spielerisches Schimpfen |
+
+Mehr Details stehen unter [Bewegung](#bewegung), [Kamera, Gesichter und Persönlichkeit](#kamera-gesichter-und-persönlichkeit) und [Akku](#akku). Architektur und offene Punkte: [Architektur](docs/ARCHITECTURE.md) · [Plan](PLAN.md).
+
+Philips Hue und Wetterabfragen sind noch nicht eingebaut. Die [Recherche und der Umsetzungsvorschlag](docs/SMART_HOME_RESEARCH.md) beschreiben Voraussetzungen und offene Fragen.
 
 ## Voraussetzungen
 
@@ -48,30 +74,76 @@ Keinen Schlüssel im Chat oder in Screenshots teilen. Alternativ kann `OPENAI_AP
 
 Das Dialogmodell ist standardmäßig `gpt-6-luna` und muss im eigenen API-Konto verfügbar sein. Bei Bedarf ein anderes verfügbares Modell als Umgebungsvariable setzen, zum Beispiel `OPENAI_MODEL=gpt-4o-mini ./start.sh`. Das Bildmodell wird separat mit `COSMOBOT_VISION_MODEL` gewählt.
 
-## Mit dem offiziellen SDK starten
-
-1. Cozmo auf seine angeschlossene Ladestation stellen.
-2. Cozmo-App auf iPhone oder iPad öffnen und das Gerät mit Cozmos WLAN verbinden.
-3. Das Gerät per USB mit dem Mac verbinden und die App im SDK-Modus geöffnet lassen: Einstellungen öffnen, zur SDK-Seite wischen und „Enable SDK“ auswählen.
-4. Im Terminal im Projektordner starten:
-
-```bash
-./start.sh
-```
+## Gespräch und Mikrofon
 
 Sag nach „Bereit“ zum Beispiel „Hallo Cozmo, wie geht es dir?“. Alternativ sag zunächst nur „Hallo Cozmo“ und stelle deine Frage, wenn er „Ja?“ sagt und das Terminal „Ich höre jetzt zu“ zeigt. Sein Gesicht zeigt, wenn er zuhört; auf dem Boden hebt er dabei leicht den Kopf. Auf der Ladestation, beim Hochheben und Fallen bleibt der Kopf unverändert. Nach jeder Antwort wartet Cozmo bis zu zwölf Sekunden auf deine nächste Äußerung; du kannst also direkt weiterreden. Nach einer längeren Pause wartet er wieder auf „Hallo Cozmo“. Während die KI eine Antwort erstellt, zeigt Cozmo einen nachdenklichen Gesichtsausdruck. Bei Bedarf den Mikrofonzugriff für das Terminal in macOS erlauben. Mit Ctrl-C beenden. `./start-sdk.sh` startet denselben Modus.
 
-Das Aktivierungswort wird mit Vosk und einem lokal installierten deutschen Modell erkannt. Dabei lauscht das Mac-Mikrofon kontinuierlich; erst nach einer erkannten Aktivierung werden Audiodaten zur Transkription an OpenAI gesendet. Die Aufnahme enthält bis zu drei Sekunden unmittelbar vor der Erkennung, damit eine direkt angeschlossene Frage nicht abgeschnitten wird. Im anschließenden zwölfsekündigen Gesprächsfenster wird erkannte Sprache ebenfalls an OpenAI gesendet; dabei können auch andere Stimmen oder Geräusche eine Aufnahme auslösen. Eine falsche Aktivierung ist möglich. Während der KI-Verarbeitung ist das Mikrofon geschlossen.
+Während einer KI-Antwort kann Cozmo Kopf und Gabel passend zur Stimmung bewegen. Die KI wählt dafür zusammen mit der Antwort eine von vier fest vorgegebenen Gestiken; es gibt keinen zusätzlichen KI-Aufruf. Die Bewegungen laufen parallel zur Sprache und verwenden keine Ketten. Bei „Stopp“, Hochheben oder unsicherer Lage werden sie beendet; auf der Ladestation, bei niedrigem oder unbekanntem Akku oder mit getragenem Würfel entfallen sie. Das SDK kann Bewegungen wegen belegter Spuren ablehnen. Der neue Ablauf ist automatisiert geprüft und muss noch mit dem echten Cozmo ausprobiert werden.
+
+Das Aktivierungswort wird mit Vosk und einem lokal installierten deutschen Modell erkannt. Dabei lauscht das Mac-Mikrofon kontinuierlich; erst nach einer erkannten Aktivierung werden Audiodaten zur Transkription an OpenAI gesendet. Die Aufnahme enthält bis zu drei Sekunden unmittelbar vor der Erkennung und endet nach etwa 0,8 Sekunden Stille. So kann eine direkt angeschlossene Frage mit aufgenommen werden; bei längeren Sprechpausen kann sie allerdings abgeschnitten werden. Im anschließenden zwölfsekündigen Gesprächsfenster wird erkannte Sprache ebenfalls an OpenAI gesendet; dabei können auch andere Stimmen oder Geräusche eine Aufnahme auslösen. Eine falsche Aktivierung ist möglich. Während der KI-Verarbeitung ist das Mikrofon geschlossen.
+
+CosmoBot bevorzugt ein eingebautes MacBook-Mikrofon, wenn es verfügbar ist, und zeigt das ausgewählte Mikrofon beim Start an. Die macOS-Systemeinstellung bleibt unverändert. Ohne eingebautes MacBook-Mikrofon wird der Systemeingang verwendet. Mit `COSMOBOT_MIC_DEVICE=system ./start.sh` lässt sich ausdrücklich der Systemeingang auswählen; alternativ kann dort ein Gerätename oder eine Gerätenummer angegeben werden. Cozmo selbst hat kein Mikrofon, sprich also in Reichweite des ausgewählten Mac-Mikrofons.
+
+Ein kurzer Mikrofonüberlauf während des Wartens wird mit einem Hinweis abgefangen; dabei können Wörter verloren gehen. Wird eine laufende Sprachaufnahme unterbrochen, bittet CosmoBot um Wiederholung. Bei wiederholten Überläufen prüfe das gewählte Mikrofon und die Systemauslastung. Die tatsächliche Mikrofonlatenz hängt vom Gerät ab und kann die Erkennung von „Stopp“ verzögern.
 
 Während Cozmo spricht oder einen Fahrbefehl ausführt, kannst du „Stopp“ sagen. Danach wartet er wieder auf „Hallo Cozmo“ oder „Hey Cozmo“. Das Mac-Mikrofon lauscht dafür während der Ausgabe und Bewegung; die Erkennung erfolgt lokal. Cozmos eigene Stimme oder Umgebungsgeräusche können sie versehentlich auslösen oder überdecken. Der Bewegungsstopp ist noch nicht mit echter Hardware bestätigt und ersetzt keine Aufsicht.
+
+### Leerlauf und Persönlichkeit
+
+Wenn Cozmo im SDK-Modus auf das Aktivierungswort wartet, zeigt er von selbst Leben: Er summt, blinzelt, schaut neugierig oder fröhlich, niest, bewegt den Kopf oder „stampft“. Da er keine Beine hat, ahmt er das Stampfen mit einer ärgerlichen Gesichtsanimation und rhythmischen Kopf- und Gabelbewegungen nach; die Ketten werden dabei nicht angetrieben. Zwischen den geplanten Leerlaufaktionen vergehen zufällig etwa 8 bis 16 Sekunden. Während der direkten Wartezeit auf deine Antwort bleibt er still; auf der Ladestation bewegt er für diese Aktionen keine Motoren. Das Stampfen entfällt auch beim Hochheben, bei erkannter Kante, niedrigem oder unbekanntem Akku oder wenn er einen Würfel trägt. Verwende eine freie, ebene Fläche und beaufsichtige ihn. Sprichst du ihn während einer Aktion mit „Hey Cozmo“ an, hält er an und bittet dich, deine Frage zu wiederholen. „Stopp“ oder „Sei ruhig“ schaltet die eigenständigen Aktionen aus; „Sei wieder lebendig“ schaltet die Leerlaufaktionen wieder ein. Ein zuvor aktiver Erkundungsmodus muss separat neu gestartet werden. Nach einem Neustart sind die Leerlaufaktionen eingeschaltet. Die neuen Aktionen wurden noch nicht vollständig mit echter Hardware getestet.
+
+Erkennt Cozmo beim Warten ein neu sichtbares Gesicht, kann er sich mit einer fröhlichen Animation melden, auch bevor die geplante Aktion an der Reihe ist. Die Erkennung erfolgt lokal und braucht keine Namenszuordnung. Eine kurze Unterbrechung der Sicht und eine Abklingzeit verhindern ständiges Wiederholen. Das Aktivierungswort und „Stopp“ können die Animation unterbrechen; die Reaktion entfällt im Modus „Sei ruhig“. Ob Cozmo ein Gesicht sieht, hängt von seiner Kameraposition und der Beleuchtung ab. Diese neue Reaktion muss noch am echten Cozmo getestet werden.
+
+Zusätzlich aktiviert CosmoBot beim Warten die eingebauten SDK-Reaktionen auf Cozmos Umgebung. Das SDK schaltet sie beim Verbinden normalerweise ab. Bei Erkennung des Aktivierungsworts und vor eigenen Aktionen werden sie wieder abgeschaltet; bei niedrigem oder unbekanntem Akku, auf der Ladestation, beim Hochheben oder Fallen, an einer erkannten Kante und beim Tragen eines Würfels bleiben sie aus. Das Terminal meldet `Umweltreaktionen:`. Welche Reaktionen die App und Firmware tatsächlich auslösen und wie gut das Aktivierungswort dabei erkannt wird, muss noch am echten Cozmo getestet werden. Der freie SDK-Modus mit unbeschränktem Herumfahren wird dadurch nicht gestartet.
+
+Er kann sich beim Warten auch strecken, die Gabel bewegen oder vor und zurück wippen. Beim Wippen fährt er viermal abwechselnd ungefähr 1 cm vor und zurück und kann sich dabei etwas versetzen. Auf der Ladestation, beim Hochheben, bei erkannter Kante, niedrigem oder unbekanntem Akku und während er einen Würfel trägt, entfallen diese Bewegungen. Nur auf freier, ebener Fläche unter Aufsicht ausprobieren.
+
+Nach längerer ungestörter Wartezeit kann Cozmo eine kurze Schlafanimation zeigen. Mit „Hey Cozmo“ lässt sie sich unterbrechen; anschließend fragt er nach deinem Anliegen. Wenn du ihn hochhebst, stoppt er eine laufende Bewegungsaktion und kann mit verärgertem Gesicht und einem Spruch reagieren. Dabei werden Kopf, Gabel und Ketten nicht angetrieben. Pro Hochheben reagiert er höchstens einmal; zwischen Reaktionen liegt eine kurze Pause. Während einer Antwort oder KI-Anfrage kann die Reaktion verzögert erfolgen. Scheitert der Gesichtsausdruck, versucht Cozmo trotzdem den Spruch; falls auch dieser nicht klappt, steht der Fehler im Log und das Programm hört weiter zu. „Sei ruhig“ schaltet auch die automatische Reaktion auf Hochheben aus. Diese Funktionen sind automatisiert geprüft, aber noch nicht vollständig am echten Cozmo getestet.
+
+### Leerlauf im Terminal verfolgen
+
+Noch bevor Cozmo wartet, zeigt das Terminal seine nächste geplante Aktion und die ungefähre Wartezeit an. Zum Beispiel:
+
+```text
+Leerlauf: Geplant: sich strecken nach etwa 42 Sekunden ohne Ansprache; Zustand wird vorher geprüft.
+Leerlauf: sich strecken …
+```
+
+Der Plan ist keine Garantie: Bei Ansprache, Hochheben, niedrigem Akku oder einem unsicheren Zustand kann die Aktion unterbrochen werden oder entfallen. Danach wird bei Bedarf neu geplant. `Leerlauf:` und `Erkunden:` melden außerdem den Start und das Ergebnis von Aktionen; `Hochheben:` zeigt die Reaktion aufs Hochheben. `Bewegung:` zeigt den Start und das Ergebnis eines Fahrbefehls; `KI:` zeigt, wenn ein Bewegungswunsch geprüft oder eine Antwort erstellt wird. `Rückblick:` meldet die anschließende Ausrichtung zur Person. Eine Kopfbewegung kann beispielsweise auf der Ladestation ausgelassen werden.
+
+Terminalmeldungen tragen einen lokalen Zeitstempel mit Millisekunden. Bei der Aktivierung zeigen zusätzliche Meldungen, wann die Aufnahme endet, die Online-Spracherkennung beginnt und wie lange sie dauert. Sagt Cozmo anschließend „Ja?“, wird auch die Dauer dieser Sprachausgabe protokolliert. So lässt sich eingrenzen, wo eine Verzögerung entsteht: Vor der Erkennung wartet er auf eine Sprechpause, damit eine direkt angeschlossene Frage mit aufgenommen wird.
+
+Bei jedem Start legt CosmoBot zusätzlich eine Logdatei unter `.diagnostics/` an und zeigt ihren Pfad im Terminal. Sie ist nur für den lokalen Benutzer lesbar und von Git ausgeschlossen. Die Datei enthält auch erkannte Sprache, Cozmos Antworten und SDK-Meldungen mit Geräteinformationen; sie wird nicht automatisch gelöscht. Vor dem Teilen persönliche Inhalte und Gerätekennungen entfernen. Falls sich die Datei nicht anlegen lässt, läuft CosmoBot mit Terminalausgabe weiter und meldet das.
+
+### Schimpfen auf Wunsch
+
+„Schimpf mal“ lässt Cozmo mit verärgertem Gesicht spielerisch schimpfen. Nach längerer Wartezeit kann er das gelegentlich auch von selbst tun, zum Beispiel mit „Ach, verflixt noch mal!“ oder „What the fuck?“. Mit „Sag what the fuck“ lässt sich der englische Spruch direkt auslösen. Auch das spontane Schimpfen gehört zu den eigenständigen Aktionen, die sich mit „Sei ruhig“ abschalten lassen.
 
 ## Bewegung
 
 „Dreh dich im Kreis“ startet eine volle Drehung. Bei „Tanz und beatboxe“ versucht Cozmo Beatbox, Gabelbewegung und Vierteldrehungen gleichzeitig. Wenn das SDK eine Bewegungsspur sperrt, holt er den Schritt einzeln nach. Tanz und Beatbox wurden mit Cozmo erfolgreich getestet.
 
+„Stampf mal“ startet das kurze Stampfen auch auf Befehl. Es benötigt einen freien Platz auf dem Boden und ist mit „Stopp“ unterbrechbar; der Sprachstopp kann verzögert reagieren oder überhört werden.
+
+„Fist Bump“, „High Five“ oder „Gib mir ein High Five“ startet Cozmos eingebaute Fist-Bump-Animationen. Warte, bis die erste Animation zu Ende ist, und bewege dann seine Gabel ganz leicht; erkennt das SDK innerhalb von acht Sekunden eine Positionsänderung, spielt er die Erfolgsanimation und senkt anschließend die Gabel ab. Der erfolgreiche Ablauf kommt ohne zusätzliche technische Ansage aus. Die Positionsänderung ist nur ein Annäherungswert für die Berührung und kann übersehen oder durch andere Bewegungen ausgelöst werden. Die Funktion läuft nur auf dem Boden bei ausreichendem Akku und ohne getragenen Würfel; sie ist mit „Stopp“ unterbrechbar. Die Erkennung wurde am echten Cozmo ausprobiert; der überarbeitete Ablauf muss dort noch getestet werden.
+
+Mit „Streck dich“ und „Wipp mal“ kannst du die beiden anderen Bewegungen direkt auslösen. Sie sind ebenfalls unterbrechbar und müssen noch mit echter Hardware getestet werden.
+
 „Sing ein Kinderlied“ oder „Spiel alle meine Entchen“ spielt die Melodie von „Alle meine Entchen“ mit Cozmos Singstimme ab. Er versucht dabei, Gabel und Kopf auf und ab zu bewegen; falls das SDK eine Bewegungsspur sperrt, folgt die Bewegung nach dem jeweiligen Melodieabschnitt. Das SDK singt dabei keinen Liedtext. Diese Funktion muss noch mit echter Hardware getestet werden.
 
 Setze Cozmo für Fahrbefehle selbst auf einen freien, ebenen Boden mit ausreichend Abstand zu Hindernissen und Kanten. Beispiele: „Hey Cozmo, fahr vor“, „fahr zurück“, „dreh dich nach links“ oder „dreh dich nach rechts“. Er fährt jeweils 5 cm oder dreht sich um 90 Grad; „dreh dich“ bedeutet links. Auf der Ladestation, beim Hochheben und bei erkannter Kante lehnt er diese Bewegung ab. Die Prüfung ersetzt keine Aufsicht und erkennt nicht alle Hindernisse. Bewegungen sind nur im SDK-Modus verfügbar.
+
+„Links“ oder „Rechts“ dreht Cozmo um 90 Grad in die jeweilige Richtung. Bei „Fahr nach links“ oder „Ja, fahr nach rechts“ dreht er sich zuerst und fährt danach etwa 5 cm vor. Bei einem Stopp, einer fehlgeschlagenen Drehung oder einem erkannten unsicheren Zustand entfällt die anschließende Fahrt. Diese neuen Formulierungen und der kombinierte Ablauf sind noch nicht mit echter Hardware getestet.
+
+Nach einem erfolgreich ausgeführten Fahr- oder Drehbefehl versucht Cozmo, wieder zu einer einzelnen sichtbaren Person zu schauen. Ist direkt nach der Bewegung kein Gesicht sichtbar, dreht er sich anhand der ausgeführten Drehbefehle ungefähr in seine vorherige Richtung zurück und prüft erneut. Er kann dich dabei übersehen oder ein anderes einzelnes Gesicht erkennen. Bei mehreren sichtbaren Gesichtern, niedrigem oder unbekanntem Akku oder unsicherem Standort entfällt der Rückblick; nach „Stopp“ oder einer fehlgeschlagenen Fahrt startet er nicht. Im Terminal steht unter `Rückblick:`, was passiert. Auch dieser Ablauf muss noch auf echter Hardware getestet werden.
+
+Im OpenAI-Dialog mit dem SDK können auch freier formulierte Bewegungswünsche wie „Fahr ein bisschen vor und dreh dich dann nach rechts“ erkannt werden. Die KI ordnet den Text dafür in einem zusätzlichen API-Aufruf höchstens drei vorhandenen Aktionen zu; jede Strecke bleibt auf 5 cm und jede Drehung auf 90 Grad begrenzt. Cozmo führt den nächsten Schritt nur aus, wenn das SDK den vorherigen als erfolgreich meldet. Bei Stopp, Fehler oder unsicherer Deutung bleibt er stehen. Verneinungen, Bedingungen und Mengenangaben in nicht bereits lokal erkannten Formulierungen werden nicht als Fahrplan ausgeführt; formuliere die gewünschte Richtung dann einzeln. Die KI kann sich beim Verstehen irren. Der neue Ablauf ist automatisiert geprüft, aber noch nicht am echten Cozmo getestet.
+
+### Erkundungsmodus
+
+Im SDK-Modus mit Aktivierungswort startet „Hey Cozmo, erkunde ein bisschen“ einen freiwilligen Erkundungsmodus. Während Gesprächspausen wählt Cozmo eine Erkundungs- oder Leerlaufaktion; die Wartezeit beträgt etwa 30 bis 60 Sekunden für eine Erkundung und 8 bis 16 Sekunden für eine Leerlaufaktion. Bei einer Erkundung dreht er sich ein Stück oder fährt langsam etwa 5 cm. Sieht er ein einzelnes Gesicht, dreht er sich zu ihm; die Gesichtserkennung erfolgt lokal. Bei „Stopp“ oder „Beende den Erkundungsmodus“ endet das Erkunden. Nach einem Neustart ist es wieder ausgeschaltet.
+
+Sprichst du ihn während einer Bewegung mit „Hey Cozmo“ an, hält er an und fragt nach deinem Anliegen; sag die Frage dann noch einmal. Auch bei niedrigem oder unbekanntem Akkustand, erkannter Kante, Hochheben, Fallen, Ladestation oder Bewegungsfehler pausiert der Modus. Er fährt nicht selbst von der Ladestation. Die Stopp- und Aktivierungserkennung kann Sprache überhören. Cozmo erkennt nicht alle Hindernisse: nur auf einer freien, ebenen Fläche mit Abstand zu Kanten und unter Aufsicht ausprobieren. Der Erkundungsmodus ist automatisiert getestet, aber noch nicht mit echter Hardware geprüft.
 
 „Hey Cozmo, fahr zur Station“ startet einen Andockversuch. Weitere Befehle sind „fahr zum Dock“, „fahr zur Ladestation“, „geh nach Hause“, „geh schlafen“, „verzieh dich“, „verpiss dich“, „hau ab“ und „lass mich in Ruhe“. Cozmo dreht sich bei der Suche schrittweise höchstens einmal im Kreis und hält an, sobald er die angeschlossene Ladestation erkennt. Sie muss höchstens 50 cm entfernt sein. Halte den Weg frei und bleib dabei. Er richtet sich aus und versucht einmal, rückwärts auf die Kontakte zu fahren. Das kann fehlschlagen; dann bittet er um Hilfe. Ob er sich auf der Station befindet, prüft er über den SDK-Status. Bei Verbindung mit dem SDK fährt er nicht selbstständig von der Ladestation.
 
@@ -83,12 +155,17 @@ Für eine Aufnahme erst nach Enter stattdessen `.venv/bin/python -m cosmobot --k
 - „Lerne mein Gesicht als Alex“ lernt ein einzelnes sichtbares Gesicht unter diesem Namen ein. Alternativ fragt Cozmo bei „Lern mein Gesicht kennen“ nach dem Vornamen. Schau gut beleuchtet und ungefähr auf Kamerahöhe allein vor Cozmo; außerhalb der Ladestation hebt er für die Suche den Kopf. Der Name darf nur ASCII-Buchstaben enthalten. Das SDK speichert die Gesichtsinformation auf dem Roboter. Mit „Wer bin ich?“ fragt man die lokale Erkennung ab; sie kann sich irren. „Vergiss mein Gesicht“ veranlasst das Löschen des aktuell erkannten Gesichts.
 - Vor einer normalen Antwort versucht Cozmo, sich zu einem einzelnen sichtbaren Gesicht zu drehen. Dabei kann der erkannte Name als Kontext an OpenAI gesendet werden. Auf der Ladestation oder bei erkannter Kante dreht er sich nicht. Die Blickausrichtung erfolgt einmal vor der Antwort; sie ist keine fortlaufende Verfolgung.
 - „Freu dich“ und „Sei neugierig“ starten kurze Animationen ohne Fahrbewegung. Bei passenden Gesprächswörtern kann Cozmo auch selbst eine Freude-Animation zeigen.
-- Auf „Erzähl mir einen Witz“ erzählt Cozmo einen KI-generierten Witz und sagt anschließend mit seiner Stimme „Ha, ha, ha!“. Mit „Noch einen“ kann ein weiterer folgen. Wird die Antwort unterbrochen, entfällt das Lachen.
+- Auf „Erzähl mir einen Witz“ erzählt Cozmo einen KI-generierten Witz und sagt nach einer kurzen Pause mit seiner Stimme „Ha, ha, ha!“. Mit „Noch einen“ kann ein weiterer folgen. Wird die Antwort oder die Pause unterbrochen, entfällt das Lachen.
+- Manchmal begrüßt er ein lokal erkanntes Gesicht, kommentiert mehrere erfolgreiche Fahrbefehle oder macht einen harmlosen Witz nach einer fehlgeschlagenen Bewegung. Auch nach längerem Warten kann er einen Spruch sagen. Diese Kommentare werden zufällig ausgewählt; bei den Reaktionen auf Gesicht, Bewegung und Akku liegen mindestens drei Minuten zwischen zwei Sprüchen. Die Meldung über einen niedrigen Akku oder eine fehlgeschlagene Bewegung bleibt dabei erhalten.
 - Mit „Bring deine Würfel zum Leuchten“ und „Mach deine Würfel aus“ werden verbundene Cubes gesteuert. Sie benötigen funktionierende Batterien; ohne verbundene Cubes meldet Cozmo das.
 
-## Akku und lokale Notizen
+## Akku
 
-„Wie viel Akku hast du?“ nennt die vom SDK gemeldete Spannung, keine geschätzte Prozentzahl. Während des Wartens prüft der Bot den Akku etwa einmal pro Minute und warnt einmal bei weniger als 3,5 Volt; auf der Ladestation wird keine Niedrigwarnung ausgegeben.
+„Wie viel Akku hast du?“ nennt die vom SDK gemeldete Spannung, keine geschätzte Prozentzahl. Während des Wartens prüft der Bot den Akku regelmäßig und warnt einmal bei weniger als 3,5 Volt; auf der Ladestation wird keine Niedrigwarnung ausgegeben.
+
+Im Terminal erscheinen die aktuelle Spannung und der höchste seit Programmstart abgefragte Messwert, zum Beispiel `Akku: 3,80 V (nicht auf Ladestation); höchster Messwert seit Start: 4,12 V.` Der Höchstwert wird beim Neustart zurückgesetzt und ist keine technische Maximalspannung und keine Prozentanzeige. Steht Cozmo auf der Station, unterscheidet die Meldung zwischen „lädt“ und „auf Ladestation“; ohne Messwert steht dort „Messwert nicht verfügbar“.
+
+## Lokale Notizen
 
 „Merk dir, ich mag Kaffee“ speichert ausdrücklich angesagte Notizen in `.cosmobot-memory.json` im Projektordner; die Datei ist Git-ignoriert und nur für den Benutzer lesbar. Maximal 20 Notizen bleiben erhalten. Sie werden bei normalen KI-Anfragen als Gesprächskontext an OpenAI gesendet. „Was hast du dir gemerkt?“ liest sie vor; „Vergiss alles was du dir gemerkt hast“ löscht sie.
 
@@ -98,6 +175,12 @@ Für eine Aufnahme erst nach Enter stattdessen `.venv/bin/python -m cosmobot --k
 
 Der direkte Modus verwendet `ffmpeg` für den Stimmeffekt. Ohne Effekt und ohne `ffmpeg`: `COSMOBOT_PITCH=1.0 COSMOBOT_ROBOTIC=0 ./start-direct.sh`. Andere Tonhöhen von `1.0` bis `1.5` lassen sich über `COSMOBOT_PITCH` setzen. `COSMOBOT_DEBUG_AUDIO=1 ./start-direct.sh` spielt dieselbe Antwort zuerst am Mac und dann auf Cozmo ab. Die direkte Audioübertragung kann noch Aussetzer haben.
 
+## Datenschutz
+
+- Das Aktivierungswort und „Stopp“ werden lokal erkannt. Nach der Aktivierung werden Audiodaten für die Transkription an OpenAI gesendet; sie können bis zu drei Sekunden vor dem Aktivierungswort enthalten.
+- Dialogtexte und einige freier formulierte Bewegungswünsche werden an OpenAI gesendet. Eine Kameraufnahme wird nur auf passende Anfrage übermittelt. Ein erkannter Name und ausdrücklich gespeicherte Notizen können als Kontext mitgesendet werden.
+- Notizen liegen in der Git-ignorierten Datei `.cosmobot-memory.json`. API-Aufrufe verwenden `store=False`; die Datenbedingungen des Anbieters gelten weiterhin. Mehr dazu steht unter [Datenschutz und Datenfluss](README.md#privacy-and-data-handling).
+
 ## Tests
 
 ```bash
@@ -105,6 +188,12 @@ Der direkte Modus verwendet `ffmpeg` für den Stimmeffekt. Ohne Effekt und ohne 
 ```
 
 Die automatisierten Tests benötigen weder Roboter noch API-Schlüssel. Der SDK-Modus wurde zusätzlich mit echter Hardware und einem API-Konto getestet.
+
+## Projektaufbau
+
+- `cosmobot/` enthält den Dialog, die Spracherkennung, die Persönlichkeit und die SDK-Steuerung.
+- `tests/` enthält die automatisierten Tests ohne Roboter; `docs/` beschreibt Architektur und Fehlersuche.
+- `start.sh` startet den SDK-Modus; `start-direct.sh` startet den experimentellen direkten WLAN-Modus.
 
 ## Lizenz und Projektstatus
 
