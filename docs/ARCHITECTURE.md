@@ -25,10 +25,12 @@ The main process uses Python 3.11+ and handles the microphone, configuration, an
 | `__main__.py` | Main loop, modes, command routing, and conversation state |
 | `wakeword.py`, `voice.py` | Local wake/stop recognition, recording, and transcription |
 | `conversation.py`, `memory.py` | Responses API, bounded history, and explicitly saved local notes |
+| `personality.py` | Occasional context-specific remarks with cooldowns |
+| `motion_intent.py` | Classify some flexible movement requests and validate bounded action plans |
 | `commands.py`, `movement.py` | Narrow German command patterns; other text goes to dialogue |
 | `sdk_robot.py`, `sdk_worker.py` | Process bridge, SDK actions, camera, faces, battery, and movement |
 | `robot.py` | Console adapter and experimental direct PyCozmo route |
-| `tests/test_cosmobot.py` | Hardware-free tests with fakes |
+| `tests/` | Hardware-free tests with fakes |
 
 ## Audio and conversation
 
@@ -36,14 +38,18 @@ Vosk recognizes “Hallo Cozmo” and “Hey Cozmo” locally. After detection, 
 
 During SDK speech and explicit driving commands, Vosk listens locally for “Stopp”. The worker handles interruption on a separate input thread. A movement interruption cancels actions, stops the motors, and prevents new motor starts through a shared lock. After interruption the bot waits for a new wake phrase. Recognition and stopping are not guaranteed and do not provide a safety-rated emergency stop. A running AI request cannot be interrupted by voice.
 
+The SDK worker watches the pickup and falling flags, stops an active controlled movement on pickup, and queues at most one reaction per hold with a short cooldown. While waiting for the wake phrase, the main process polls this event without stopping microphone capture; SDK requests are serialized to keep responses matched. The reaction uses face and speech with body, head, and lift animation tracks disabled. A pickup during another operation can be handled after that operation. Idle actions, including a sleep animation after a longer quiet period, can be interrupted by the wake phrase.
+
 The explicitly selected `--eingabe automatisch` mode does not use a wake word: detected ambient speech is sent for transcription. The normal start scripts use `--eingabe aktivierung` instead.
 
 The dialogue sends text and up to six conversation turns to the Responses API with `store=False`. Explicitly saved notes and a locally recognized name may be included as context. For a vision command, one JPEG is passed over the SDK bridge to the image request; the application does not persist the image in a project file or conversation history. API requests can incur charges, and the provider's data-handling terms still apply.
+
+An additional Responses API request classifies some directly addressed movement phrases that did not match a local command. Its structured output is checked against a local allowlist and limited to three fixed-size actions. A sequence stops after an interruption or any step not explicitly confirmed successful by the SDK worker. Unclear, negated, conditional, or quantified phrases fail closed; model interpretation can still be wrong.
 
 ## Faces, battery, and motors
 
 SDK face recognition uses locally observed faces. Enrollment is explicit and stored through the SDK on the robot. Before a normal answer, Cozmo may orient toward exactly one visible face; it does not turn while on the charger, picked up, falling, or detecting a cliff. This is a one-time orientation, not continuous tracking.
 
-The battery reading comes from `battery_voltage`, not a calibrated percentage. While waiting, it is checked approximately every 60 seconds. Notes are stored in the Git-ignored `.cosmobot-memory.json` with owner-only permissions.
+The battery reading comes from `battery_voltage`, not a calibrated percentage. It is logged at startup and checked periodically while waiting, roughly every 30–60 seconds when idle actions are enabled and otherwise about once a minute. The main process tracks the maximum of sampled readings in memory until restart; it is not a rated voltage. Notes are stored in the Git-ignored `.cosmobot-memory.json` with owner-only permissions.
 
 Driving uses fixed, short distances and angles. Charger search turns up to one complete circle, uses a recently observed charger pose, and checks alignment and charging contacts. Localization, camera visibility, and voice stopping can fail; supervise hardware tests on a clear surface. The README records what has and has not been tested on hardware.

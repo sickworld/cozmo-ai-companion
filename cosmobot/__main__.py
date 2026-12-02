@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import nullcontext
+import math
 import re
+import random
 import sys
 import threading
 import time
@@ -11,10 +13,72 @@ from .conversation import DemoConversation, openai_conversation
 from .commands import capability_command, enrollment_name_reply
 from .movement import movement_command
 from .memory import Memory
+from .motion_intent import interpret_motion, needs_motion_model
+from .personality import Personality
 from .robot import ConsoleRobot, connect_robot
 from .sdk_robot import connect_sdk
 from .voice import NoSpeechDetected, transcribe, transcribe_recording
-from .wakeword import IdleTick, WakeListener, strip_wake
+from .wakeword import ExplorationStopped, IdleTick, PickupDetected, WakeListener, strip_wake
+
+IDLE_ACTION_LABELS = {
+    "hum": "summen",
+    "blink": "blinzeln",
+    "curious": "neugierig schauen",
+    "head_up": "Kopf anheben",
+    "head_down": "Kopf senken",
+    "grumble": "schimpfen",
+    "comment": "einen Spruch sagen",
+    "stamp": "stampfen",
+    "stretch": "sich strecken",
+    "arm": "Gabel bewegen",
+    "rock": "vor und zurück wippen",
+    "sleep": "ein Schläfchen halten",
+}
+
+MOVEMENT_LABELS = {
+    "forward": "vorwärts fahren", "backward": "rückwärts fahren", "left": "nach links drehen",
+    "right": "nach rechts drehen", "forward_left": "nach links fahren", "forward_right": "nach rechts fahren",
+    "spin": "im Kreis drehen", "dance": "tanzen", "song": "Kinderlied spielen",
+    "lift_down": "Gabel senken", "stamp": "stampfen", "stretch": "sich strecken",
+    "rock": "vor und zurück wippen", "highfive": "Fist Bump", "dock": "zur Ladestation fahren",
+}
+
+RETURNABLE_MOVEMENTS = {
+    "forward": 0, "backward": 0, "left": 90, "right": -90,
+    "forward_left": 90, "forward_right": -90, "spin": 360, "dance": 360,
+}
+
+
+def return_angle_for(actions):
+    """Approximate the reverse of the commanded turns, within half a rotation."""
+    heading = sum(RETURNABLE_MOVEMENTS[action] for action in actions)
+    return (-heading + 180) % 360 - 180
+
+
+class BatteryTracker:
+    """Keep the highest sampled voltage for this process only."""
+
+    def __init__(self):
+        self.highest = None
+
+    def observe(self, battery):
+        voltage = battery.get("voltage")
+        if isinstance(voltage, (int, float)) and not isinstance(voltage, bool) and math.isfinite(voltage) and voltage > 0:
+            self.highest = voltage if self.highest is None else max(self.highest, voltage)
+            return voltage
+        return None
+
+    def log(self, battery):
+        voltage = self.observe(battery)
+        maximum = f"{self.highest:.2f} V".replace(".", ",") if self.highest is not None else "noch kein Messwert"
+        if voltage is None:
+            print(f"Akku: Messwert nicht verfügbar (höchster Messwert seit Start: {maximum}).", flush=True)
+            return
+        state = "lädt" if battery.get("charging") else ("auf Ladestation" if battery.get("on_charger") else "nicht auf Ladestation")
+        if battery.get("low"):
+            state += ", niedrig"
+        current = f"{voltage:.2f}".replace(".", ",")
+        print(f"Akku: {current} V ({state}); höchster Messwert seit Start: {maximum}.", flush=True)
 
 
 def joke_requested(text, previous_joke=False):
@@ -28,10 +92,27 @@ def joke_requested(text, previous_joke=False):
                 re.search(r"\b(?:erzähl(?:e|st)?|sag(?:e|st)?|mach(?:e|st)?|kenn(?:st|e)?|hast|will|möchte|noch)\b", text))
 
 
-def listen_for_wake(listener, robot, seconds):
+def choose_idle_action(exploring, idling, previous_idle, idle_intervals, quiet_intervals):
+    if exploring and (not idling or random.random() < 0.5):
+        return "explore"
+    if not idling:
+        return None
+    options = [kind for kind in ("hum", "blink", "curious", "head_up", "head_down", "stamp", "stretch", "arm", "rock") if kind != previous_idle]
+    if idle_intervals + 1 >= 3 and previous_idle != "grumble":
+        options.append("grumble")
+    if idle_intervals + 1 >= 3 and previous_idle != "comment":
+        options.append("comment")
+    if quiet_intervals + 1 >= 4 and previous_idle != "sleep":
+        options.extend(["sleep"] * 3)
+    return random.choice(options)
+
+
+def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, planned_action=None):
     """Show feedback without blocking the microphone stream."""
     thread = None
     errors = []
+    poll_stop = threading.Event()
+    poll_thread = None
 
     def on_wake():
         nonlocal thread
@@ -48,8 +129,39 @@ def listen_for_wake(listener, robot, seconds):
         thread.start()
 
     try:
-        return listener.listen(seconds, on_wake=on_wake, idle_seconds=60 if hasattr(robot, "capability") else None)
+        options = {"on_wake": on_wake, "idle_seconds": random.uniform(30, 60) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
+        if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
+            def poll():
+                while not poll_stop.wait(0.5):
+                    try:
+                        robot.poll_pickup()
+                    except Exception as exc:
+                        print("Hochhebeerkennung nicht verfügbar: " + type(exc).__name__, file=sys.stderr, flush=True)
+                        return
+
+            def check_pickup():
+                if robot.take_pickup_event() and idling:
+                    raise PickupDetected()
+
+            poll_thread = threading.Thread(target=poll, daemon=True)
+            poll_thread.start()
+            options["on_idle_check"] = check_pickup
+        if exploring or idling:
+            options["stop_exploration"] = True
+            label = "erkunden" if planned_action == "explore" else IDLE_ACTION_LABELS.get(planned_action)
+            if label:
+                print(f"Leerlauf: Geplant: {label} nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache; Zustand wird vorher geprüft.", flush=True)
+            else:
+                print(f"Leerlauf: Warte auf 'Hallo Cozmo'; nächste Aktion nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache.", flush=True)
+        recording = listener.listen(seconds, **options)
+        print("Aktivierung: Aufnahme beendet; Zuhör-Anzeige wird geschlossen …", flush=True)
+        return recording
     finally:
+        poll_stop.set()
+        if poll_thread:
+            poll_thread.join(timeout=6)
+            if poll_thread.is_alive():
+                print("Hochhebeerkennung konnte nicht rechtzeitig beendet werden.", file=sys.stderr, flush=True)
         if thread:
             thread.join()
             if errors:
@@ -88,13 +200,26 @@ def main(argv=None):
             low_battery_announced = False
             pending_enrollment_until = 0
             previous_joke = False
+            exploring = False
+            idle_enabled = bool(listener and hasattr(robot, "idle_step"))
+            previous_idle = None
+            idle_intervals = 0
+            quiet_intervals = 0
+            personality = Personality()
+            battery_tracker = BatteryTracker()
             if automatic:
                 print("Bereit. Sag 'Hallo Cozmo'. Mit Ctrl+C beenden." if listener else
                       "Bereit. Ich höre automatisch zu. Mit Ctrl+C beenden.", flush=True)
             else:
                 print("Bereit. /ende beendet das Gespräch.")
+            if listener and hasattr(robot, "capability"):
+                battery_tracker.log(robot.capability("battery"))
             while True:
                 try:
+                    if listener and hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
+                        robot.poll_pickup()
+                        if robot.take_pickup_event() and idle_enabled:
+                            raise PickupDetected()
                     if listener and followup:
                         print("Mikrofon wird geöffnet …", flush=True)
                         with robot.listening() if hasattr(robot, "listening") else nullcontext():
@@ -105,10 +230,18 @@ def main(argv=None):
                             followup = False
                             print("Keine Sprache erkannt. Ich warte wieder auf 'Hallo Cozmo'.", flush=True)
                     elif listener:
-                        with listen_for_wake(listener, robot, args.dauer) as recording:
+                        planned_action = choose_idle_action(exploring, idle_enabled, previous_idle, idle_intervals, quiet_intervals)
+                        with listen_for_wake(listener, robot, args.dauer, exploring=exploring, idling=idle_enabled, planned_action=planned_action) as recording:
+                            print("Aktivierung: Spracherkennung startet …", flush=True)
+                            transcription_started = time.monotonic()
                             text = strip_wake(transcribe_recording(conversation.client, recording))
+                            print(f"Aktivierung: Spracherkennung abgeschlossen ({time.monotonic() - transcription_started:.1f} s).", flush=True)
                         if not text:
+                            idle_intervals = 0
+                            quiet_intervals = 0
+                            acknowledgement_started = time.monotonic()
                             interrupted = getattr(robot, "say_acknowledgement", robot.say)("Ja?")
+                            print(f"Aktivierung: Antwort beendet ({time.monotonic() - acknowledgement_started:.1f} s).", flush=True)
                             time.sleep(0.3)
                             followup = not interrupted
                             if interrupted:
@@ -136,21 +269,99 @@ def main(argv=None):
                             print(f"Du: {text}")
                     if not text:
                         continue
+                    idle_intervals = 0
+                    quiet_intervals = 0
                     movement = movement_command(text)
+                    if not movement:
+                        personality.conversation()
                     memory_answer = memory.handle(text)
                     capability, value = capability_command(text)
                     wants_joke = joke_requested(text, previous_joke)
                     previous_joke = False
+                    already_spoken = False
+                    action_interrupted = False
+                    action_interruption_reason = None
                     if pending_enrollment_until and time.monotonic() <= pending_enrollment_until:
                         if capability is None and not movement and memory_answer is None:
                             name = enrollment_name_reply(text)
                             if name:
                                 capability, value = "enroll", name
                         pending_enrollment_until = 0
+                    planned_actions = None
+                    movement_succeeded = False
+                    clarify_motion = False
+                    if (not movement and memory_answer is None and capability is None and not pending_enrollment_until
+                            and hasattr(robot, "move") and hasattr(conversation, "client") and hasattr(conversation, "model")):
+                        try:
+                            if needs_motion_model(text):
+                                print("KI: Bewegungswunsch wird geprüft …", flush=True)
+                            plan = interpret_motion(conversation.client, conversation.model, text)
+                        except Exception as exc:
+                            print("Bewegungswunsch konnte nicht eingeordnet werden: " + type(exc).__name__, file=sys.stderr, flush=True)
+                            plan = {"intent": "clarify", "actions": []}
+                        if plan and plan["intent"] == "execute":
+                            planned_actions = plan["actions"]
+                            movement = planned_actions[0]
+                            print(f"Bewegung: {len(planned_actions)} begrenzte Aktion(en) erkannt.", flush=True)
+                        elif plan and plan["intent"] == "clarify":
+                            clarify_motion = True
                     if memory_answer is not None:
                         answer = memory_answer
+                    elif clarify_motion:
+                        answer = "Ich bin mir bei der Bewegung nicht sicher und bleibe stehen. Sag mir bitte eine klare Richtung."
                     elif movement:
-                        answer = robot.move(movement) if hasattr(robot, "move") else "Bewegungen sind nur mit dem offiziellen SDK verfügbar."
+                        if planned_actions:
+                            answers = []
+                            movement_succeeded = True
+                            for index, direction in enumerate(planned_actions):
+                                print(f"Bewegung {index + 1}/{len(planned_actions)}: {MOVEMENT_LABELS[direction]} …", flush=True)
+                                answer = robot.move(direction)
+                                print(f"Bewegung: {answer}", flush=True)
+                                answers.append(answer)
+                                if getattr(robot, "last_move_interrupted", False) or not getattr(robot, "last_move_succeeded", False):
+                                    movement_succeeded = False
+                                    if not getattr(robot, "last_move_interrupted", False) and index + 1 < len(planned_actions):
+                                        answers.append("Die weiteren Bewegungen habe ich nicht ausgeführt.")
+                                    break
+                            answer = " ".join(answers)
+                        else:
+                            print(f"Bewegung: {MOVEMENT_LABELS.get(movement, movement)} …", flush=True)
+                            answer = robot.move(movement) if hasattr(robot, "move") else "Bewegungen sind nur mit dem offiziellen SDK verfügbar."
+                            print(f"Bewegung: {answer}", flush=True)
+                            movement_succeeded = bool(getattr(robot, "last_move_succeeded", False))
+                            answer = personality.movement(movement, answer, getattr(robot, "last_move_interrupted", False))
+                    elif capability == "explore_on":
+                        if listener and hasattr(robot, "explore_step"):
+                            exploring = True
+                            answer = "Ich erkunde ein bisschen. Sag Stopp, wenn ich aufhören soll."
+                        else:
+                            answer = "Zum Erkunden brauche ich den SDK-Modus mit Aktivierungswort und Mikrofon."
+                    elif capability == "explore_off":
+                        exploring = False
+                        if re.fullmatch(r"stopp?[.!?]*", text.strip(), re.IGNORECASE):
+                            idle_enabled = False
+                            answer = "Ich bleibe ruhig."
+                        else:
+                            answer = "Ich höre mit dem Erkunden auf."
+                    elif capability == "idle_off":
+                        idle_enabled = False
+                        exploring = False
+                        answer = "Okay, ich bleibe ruhig."
+                    elif capability == "idle_on":
+                        if listener and hasattr(robot, "idle_step"):
+                            idle_enabled = True
+                            answer = "Na klar, ich bin wieder lebendig!"
+                        else:
+                            answer = "Dafür brauche ich den SDK-Modus mit Aktivierungswort."
+                    elif capability in {"grumble", "wtf"}:
+                        if hasattr(robot, "grumble"):
+                            result = robot.grumble(wtf=True) if capability == "wtf" else robot.grumble()
+                            action_interrupted = bool(result.get("interrupted"))
+                            action_interruption_reason = result.get("interrupt_reason")
+                            already_spoken = action_interrupted or not result.get("failed")
+                            answer = "Das Schimpfen hat gerade nicht geklappt."
+                        else:
+                            answer = "Zum Schimpfen brauche ich das offizielle Cozmo-SDK."
                     elif capability == "enroll_help":
                         pending_enrollment_until = time.monotonic() + 30
                         answer = "Wie heißt du? Sag mir bitte nur deinen Vornamen."
@@ -166,29 +377,62 @@ def main(argv=None):
                             else:
                                 answer = image.get("message", "Ich kann das Bild gerade nicht auswerten.")
                         else:
-                            answer = robot.capability(capability, value).get("message", "Das hat leider nicht geklappt.")
+                            result = robot.capability(capability, value)
+                            if capability == "battery":
+                                battery_tracker.observe(result)
+                            answer = result.get("message", "Das hat leider nicht geklappt.")
+                            if capability == "identify":
+                                greeting = personality.greeting(result.get("name"))
+                                if greeting:
+                                    answer += " " + greeting
                     else:
+                        face_info = {}
                         if hasattr(robot, "capability"):
                             face_info = robot.capability("auto_look")
                             if hasattr(conversation, "recognized_name"):
                                 conversation.recognized_name = face_info.get("name")
+                        print("KI: Antwort wird erstellt …", flush=True)
                         with robot.thinking() if hasattr(robot, "thinking") else nullcontext():
                             answer = conversation.reply(text)
+                        print("KI: Antwort erhalten.", flush=True)
+                        greeting = personality.greeting(face_info.get("name"))
+                        if greeting:
+                            answer = greeting + " " + answer
                         if hasattr(robot, "capability") and any(word.strip(".,!?") in {"danke", "freu", "super"} for word in text.lower().split()):
                             robot.capability("happy")
-                    stopped_move = bool(movement and getattr(robot, "last_move_interrupted", False))
+                    actions_to_return = planned_actions or ([movement] if movement else [])
+                    if (movement_succeeded and actions_to_return and all(action in RETURNABLE_MOVEMENTS for action in actions_to_return)
+                            and hasattr(robot, "look_after_move") and not getattr(robot, "last_move_interrupted", False)):
+                        print("Rückblick: Ich suche dich wieder …", flush=True)
+                        look_result = robot.look_after_move(return_angle_for(actions_to_return))
+                        print("Rückblick: " + look_result.get("message", "abgeschlossen."), flush=True)
+                        if look_result.get("interrupted"):
+                            action_interrupted = True
+                            action_interruption_reason = look_result.get("interrupt_reason")
+                            answer = "Angehalten."
+                    stopped_move = bool(movement and (action_interrupted or getattr(robot, "last_move_interrupted", False)))
                     say_answer = getattr(robot, "say_acknowledgement", robot.say) if stopped_move else robot.say
-                    interrupted = bool(say_answer(answer)) or stopped_move
+                    interrupted = (action_interrupted if already_spoken else bool(say_answer(answer))) or stopped_move
+                    answer_interrupted = interrupted
+                    if interrupted:
+                        exploring = False
+                        reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else None)
+                        if reason != "pickup":
+                            idle_enabled = False
                     if not interrupted and wants_joke and not movement and memory_answer is None and capability is None:
                         previous_joke = True
                         if hasattr(robot, "laugh"):
                             interrupted = bool(robot.laugh())
-                    if interrupted and not movement and memory_answer is None and capability in {None, "vision"} and hasattr(conversation, "mark_interrupted"):
+                            if interrupted:
+                                exploring = False
+                                idle_enabled = False
+                    if answer_interrupted and not movement and memory_answer is None and capability in {None, "vision"} and hasattr(conversation, "mark_interrupted"):
                         conversation.mark_interrupted()
                     if not interrupted and hasattr(robot, "capability"):
                         battery = robot.capability("battery")
+                        battery_tracker.observe(battery)
                         if battery.get("low") and not low_battery_announced:
-                            interrupted = bool(robot.say("Mein Akku ist niedrig. Ich sollte bald auf meine Ladestation."))
+                            interrupted = bool(robot.say(personality.battery_warning()))
                             low_battery_announced = True
                         elif not battery.get("low"):
                             low_battery_announced = False
@@ -201,12 +445,69 @@ def main(argv=None):
                                 print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
                 except IdleTick:
                     battery = robot.capability("battery")
+                    battery_tracker.log(battery)
+                    if battery.get("low"):
+                        exploring = False
+                        if not low_battery_announced:
+                            print("Leerlauf: Akku niedrig; eigenständige Aktionen pausieren.", flush=True)
                     if battery.get("low") and not low_battery_announced:
-                        robot.say("Mein Akku ist niedrig. Ich sollte bald auf meine Ladestation.")
+                        robot.say(personality.battery_warning())
                         low_battery_announced = True
                         time.sleep(0.6)
                     elif not battery.get("low"):
                         low_battery_announced = False
+                    do_explore = planned_action == "explore" and exploring
+                    do_idle = planned_action not in {None, "explore"} and idle_enabled and not battery.get("low")
+                    if do_explore or do_idle:
+                        idle_intervals += 1
+                        quiet_intervals += 1
+                        if do_explore:
+                            print("Erkunden: Aktion gestartet …", flush=True)
+                            result = robot.explore_step()
+                        else:
+                            previous_idle = planned_action
+                            print(f"Leerlauf: {IDLE_ACTION_LABELS[previous_idle]} …", flush=True)
+                            result = robot.idle_step(previous_idle)
+                            if previous_idle in {"grumble", "comment"}:
+                                idle_intervals = 0
+                            if previous_idle == "sleep":
+                                quiet_intervals = 0
+                        prefix = "Erkunden" if do_explore else "Leerlauf"
+                        reason = result.get("interrupt_reason")
+                        if reason == "wake":
+                            # The wake phrase may have included words while the action was ending.
+                            print(f"{prefix}: Aktivierungswort erkannt; Aktion unterbrochen.", flush=True)
+                            robot.say_acknowledgement("Ja? Sag mir bitte noch einmal, was du möchtest.")
+                            followup = True
+                        elif reason or result.get("interrupted"):
+                            exploring = False
+                            if reason != "pickup":
+                                idle_enabled = False
+                            detail = "Mikrofonüberwachung nicht verfügbar" if reason == "monitor_error" else "Hochheben erkannt" if reason == "pickup" else "unterbrochen"
+                            print(f"{prefix}: {detail}; Aktion beendet.", flush=True)
+                        elif result.get("paused") and do_explore:
+                            exploring = False
+                            print(f"Erkunden: {result.get('message') or 'Aktion pausiert.'}", flush=True)
+                        elif result.get("failed") and not do_explore:
+                            idle_enabled = False
+                            print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Leerlaufaktionen beendet.", flush=True)
+                        else:
+                            print(f"{prefix}: {result.get('message') or 'Aktion abgeschlossen.'}", flush=True)
+                except PickupDetected:
+                    idle_intervals = 0
+                    quiet_intervals = 0
+                    print("Hochheben erkannt: Cozmo schimpft …", flush=True)
+                    result = robot.pickup_reaction()
+                    if result.get("interrupted"):
+                        exploring = False
+                        idle_enabled = False
+                        followup = False
+                    detail = result.get("message") or ("Reaktion unterbrochen." if result.get("interrupted") else "Reaktion abgeschlossen.")
+                    print("Hochheben: " + detail, flush=True)
+                except ExplorationStopped:
+                    exploring = False
+                    idle_enabled = False
+                    robot.say_acknowledgement("Ich bleibe ruhig.")
                 except NoSpeechDetected as exc:
                     if followup:
                         followup = False
@@ -230,4 +531,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    from .terminal_log import TimestampStream
+
+    sys.stdout = TimestampStream(sys.stdout)
+    sys.stderr = TimestampStream(sys.stderr)
     raise SystemExit(main())

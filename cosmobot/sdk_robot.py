@@ -15,6 +15,12 @@ class SDKRobot:
         self.process = process
         self.interrupt_listener = None
         self.last_move_interrupted = False
+        self.last_move_interrupt_reason = None
+        self.last_move_succeeded = False
+        self._command_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._pickup_lock = threading.Lock()
+        self._pickup_pending = False
 
     def receive(self, timeout=30):
         ready, _, _ = select.select([self.process.stdout], [], [], timeout)
@@ -30,21 +36,36 @@ class SDKRobot:
 
     def send(self, request):
         try:
-            self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
-            self.process.stdin.flush()
+            with self._write_lock:
+                self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+                self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise RuntimeError("Die Verbindung zum Cozmo-SDK ist unterbrochen.") from exc
 
-    def command(self, request, timeout=30, interruptible=False):
+    def command(self, request, timeout=30, interruptible=False, exploration=False):
+        with self._command_lock:
+            return self._command(request, timeout, interruptible, exploration)
+
+    def _command(self, request, timeout=30, interruptible=False, exploration=False):
         self.send(request)
         stop_event = threading.Event()
         monitor = None
+        interrupt_reason = []
         if self.interrupt_listener and interruptible:
             def watch():
                 try:
-                    self.interrupt_listener.listen_for_stop(stop_event, lambda: self.send({"type": "interrupt"}))
+                    if exploration:
+                        def interrupt(reason):
+                            interrupt_reason.append(reason)
+                            self.send({"type": "interrupt"})
+                        self.interrupt_listener.listen_for_exploration_interrupt(stop_event, interrupt)
+                    else:
+                        self.interrupt_listener.listen_for_stop(stop_event, lambda: self.send({"type": "interrupt"}))
                 except Exception as exc:
                     print(f"Sprachunterbrechung nicht verfügbar: {type(exc).__name__}.", file=sys.stderr, flush=True)
+                    if exploration:
+                        interrupt_reason.append("monitor_error")
+                        self.send({"type": "interrupt"})
             monitor = threading.Thread(target=watch, daemon=True)
             monitor.start()
         try:
@@ -53,6 +74,8 @@ class SDKRobot:
                 raise RuntimeError(response.get("error", "Der SDK-Befehl ist fehlgeschlagen."))
             if response.get("interrupted"):
                 print("Unterbrochen.", flush=True)
+            if interrupt_reason:
+                response["interrupt_reason"] = interrupt_reason[0]
             return response
         finally:
             stop_event.set()
@@ -70,13 +93,49 @@ class SDKRobot:
         return self.say(text, interruptible=False)
 
     def laugh(self):
-        return self.say("Ha, ha, ha!")
+        print("Cozmo: Ha, ha, ha!")
+        response = self.command({"type": "say", "text": "Ha, ha, ha!", "delay": 0.6}, timeout=90, interruptible=True)
+        return bool(response.get("interrupted"))
 
     def move(self, direction):
-        timeout = 120 if direction in {"dock", "dance", "song"} else 30
+        timeout = 120 if direction in {"dock", "dance", "song", "stamp", "stretch"} else 45 if direction == "highfive" else 40 if direction in {"forward_left", "forward_right"} else 30
         response = self.command({"type": "move", "direction": direction}, timeout=timeout, interruptible=True)
         self.last_move_interrupted = bool(response.get("interrupted"))
+        self.last_move_interrupt_reason = response.get("interrupt_reason")
+        self.last_move_succeeded = bool(response.get("completed"))
         return response["message"]
+
+    def look_after_move(self, return_angle):
+        return self.command({"type": "look_after_move", "return_angle": return_angle}, timeout=30, interruptible=True)
+
+    def explore_step(self):
+        if self.interrupt_listener is None:
+            raise RuntimeError("Erkunden benötigt das Aktivierungswort und ein Mikrofon.")
+        return self.command({"type": "explore"}, timeout=25, interruptible=True, exploration=True)
+
+    def idle_step(self, kind):
+        if self.interrupt_listener is None:
+            raise RuntimeError("Leerlaufaktionen benötigen das Aktivierungswort und ein Mikrofon.")
+        timeout = 120 if kind in {"stamp", "stretch", "arm"} else 55 if kind == "sleep" else 30
+        return self.command({"type": "idle", "kind": kind}, timeout=timeout, interruptible=True, exploration=True)
+
+    def poll_pickup(self):
+        response = self.command({"type": "pickup_poll"}, timeout=5)
+        if response.get("pickup"):
+            with self._pickup_lock:
+                self._pickup_pending = True
+
+    def take_pickup_event(self):
+        with self._pickup_lock:
+            pending = self._pickup_pending
+            self._pickup_pending = False
+            return pending
+
+    def pickup_reaction(self):
+        return self.command({"type": "idle", "kind": "pickup"}, timeout=30, interruptible=True)
+
+    def grumble(self, wtf=False):
+        return self.command({"type": "idle", "kind": "wtf" if wtf else "grumble"}, timeout=30, interruptible=True)
 
     def capability(self, capability, value=None):
         return self.command({"type": "capability", "name": capability, "value": value}, timeout=80 if capability == "enroll" else 55)
