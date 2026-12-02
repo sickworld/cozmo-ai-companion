@@ -24,6 +24,8 @@ IDLE_ACTION_LABELS = {
     "hum": "summen",
     "blink": "blinzeln",
     "curious": "neugierig schauen",
+    "happy": "fröhlich schauen",
+    "sneeze": "niesen",
     "head_up": "Kopf anheben",
     "head_down": "Kopf senken",
     "grumble": "schimpfen",
@@ -97,12 +99,12 @@ def choose_idle_action(exploring, idling, previous_idle, idle_intervals, quiet_i
         return "explore"
     if not idling:
         return None
-    options = [kind for kind in ("hum", "blink", "curious", "head_up", "head_down", "stamp", "stretch", "arm", "rock") if kind != previous_idle]
+    options = [kind for kind in ("hum", "blink", "curious", "happy", "sneeze", "head_up", "head_down", "stamp", "stretch", "arm", "rock") if kind != previous_idle]
     if idle_intervals + 1 >= 3 and previous_idle != "grumble":
         options.append("grumble")
     if idle_intervals + 1 >= 3 and previous_idle != "comment":
         options.append("comment")
-    if quiet_intervals + 1 >= 4 and previous_idle != "sleep":
+    if quiet_intervals + 1 >= 7 and previous_idle != "sleep":
         options.extend(["sleep"] * 3)
     return random.choice(options)
 
@@ -113,6 +115,7 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
     errors = []
     poll_stop = threading.Event()
     poll_thread = None
+    native_started = False
 
     def on_wake():
         nonlocal thread
@@ -121,6 +124,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
 
         def show():
             try:
+                if native_started:
+                    robot.reactions_stop()
                 robot.listening_start()
             except Exception as exc:
                 errors.append(exc)
@@ -129,7 +134,10 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
         thread.start()
 
     try:
-        options = {"on_wake": on_wake, "idle_seconds": random.uniform(30, 60) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
+        if idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
+            native_started = bool(robot.reactions_start())
+        wait_range = (30, 60) if planned_action == "explore" else (15, 30)
+        options = {"on_wake": on_wake, "idle_seconds": random.uniform(*wait_range) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
             def poll():
                 while not poll_stop.wait(0.5):
@@ -164,9 +172,14 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
                 print("Hochhebeerkennung konnte nicht rechtzeitig beendet werden.", file=sys.stderr, flush=True)
         if thread:
             thread.join()
-            if errors:
-                raise RuntimeError("Zuhör-Anzeige konnte nicht gestartet werden.") from errors[0]
-            robot.listening_stop()
+        try:
+            if thread and not errors:
+                robot.listening_stop()
+        finally:
+            if native_started:
+                robot.reactions_stop()
+        if errors:
+            raise RuntimeError("Zuhör-Anzeige konnte nicht gestartet werden.") from errors[0]
 
 
 def main(argv=None):
@@ -329,6 +342,8 @@ def main(argv=None):
                             answer = robot.move(movement) if hasattr(robot, "move") else "Bewegungen sind nur mit dem offiziellen SDK verfügbar."
                             print(f"Bewegung: {answer}", flush=True)
                             movement_succeeded = bool(getattr(robot, "last_move_succeeded", False))
+                            if movement == "highfive" and movement_succeeded:
+                                already_spoken = True
                             answer = personality.movement(movement, answer, getattr(robot, "last_move_interrupted", False))
                     elif capability == "explore_on":
                         if listener and hasattr(robot, "explore_step"):

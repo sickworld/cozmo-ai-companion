@@ -27,8 +27,8 @@ class HighFiveTests(unittest.TestCase):
                 calls.append((trigger, kwargs))
                 return action
 
-            def say_text(self, text, **kwargs):
-                calls.append(("speech", text))
+            def set_lift_height(self, height, **kwargs):
+                calls.append(("lower", height, kwargs))
                 return action
 
         anim = SimpleNamespace(Triggers=SimpleNamespace(FistBumpRequestOnce="request", FistBumpSuccess="success"))
@@ -44,15 +44,16 @@ class HighFiveTests(unittest.TestCase):
 
     def test_detected_lift_movement_plays_sdk_request_and_success(self):
         result, calls = self.run_high_five([0.5, 0.52, 0.56])
-        self.assertIn("Gabelbewegung erkannt", result)
-        self.assertEqual([call[0] for call in calls], ["speech", "request", "success"])
+        self.assertEqual(result, "Fist Bump abgeschlossen.")
+        self.assertEqual([call[0] for call in calls], ["request", "success", "lower"])
+        self.assertEqual(calls[0][1], {"ignore_body_track": True})
         self.assertEqual(calls[1][1], {"ignore_body_track": True})
-        self.assertEqual(calls[2][1], {"ignore_body_track": True})
+        self.assertEqual(calls[2][1], 0.0)
 
     def test_no_lift_movement_does_not_claim_success(self):
         result, calls = self.run_high_five([0.5] * 100)
-        self.assertIn("keine Gabelbewegung erkannt", result)
-        self.assertEqual([call[0] for call in calls], ["speech", "request"])
+        self.assertIn("noch einmal", result)
+        self.assertEqual([call[0] for call in calls], ["request", "lower"])
 
     def test_unsafe_robot_skips_all_actions(self):
         result, calls = self.run_high_five([], unsafe=True)
@@ -69,7 +70,7 @@ class HighFiveTests(unittest.TestCase):
                                 is_cliff_detected=False, is_carrying_block=False, battery_voltage=3.9,
                                 stop_all_motors=lambda: calls.append("stop"))
         action = SimpleNamespace(is_running=True, has_failed=False, abort=lambda: calls.append("abort"))
-        robot.say_text = lambda *args, **kwargs: action
+        robot.play_anim_trigger = lambda *args, **kwargs: action
         anim = SimpleNamespace(Triggers=SimpleNamespace(FistBumpRequestOnce="request", FistBumpSuccess="success"))
         with patch.dict("sys.modules", {"cozmo": SimpleNamespace(anim=anim), "cozmo.anim": anim}), \
              patch("cosmobot.sdk_worker.time.sleep", side_effect=lambda seconds: setattr(robot, "is_cliff_detected", True)):

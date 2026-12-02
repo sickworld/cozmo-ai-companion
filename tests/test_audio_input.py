@@ -70,7 +70,7 @@ class AudioOverflowTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as errors, listener.listen(6) as result, wave.open(result, "rb") as recording:
             recorded = recording.readframes(recording.getnframes())
         self.assertEqual(len(recognizers), 2)
-        self.assertEqual(recorded, FRESH_AUDIO + WAKE_AUDIO + SILENCE * 12)
+        self.assertEqual(recorded, FRESH_AUDIO + WAKE_AUDIO + SILENCE * 8)
         self.assertIn("höre weiter", errors.getvalue())
         self.assertEqual(settings[0]["latency"], 0.1)
 

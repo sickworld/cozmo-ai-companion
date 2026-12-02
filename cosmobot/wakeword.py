@@ -106,7 +106,7 @@ class WakeListener:
                     samples.byteswap()
                 rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
                 silent = silent + 1 if rms < threshold else 0
-                if silent >= 12 or len(captured) >= seconds * 10 + len(preroll):
+                if silent >= 8 or len(captured) >= seconds * 10 + len(preroll):
                     break
         recording = io.BytesIO()
         recording.name = "aufnahme.wav"

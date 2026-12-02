@@ -134,6 +134,12 @@ class SDKRobot:
     def pickup_reaction(self):
         return self.command({"type": "idle", "kind": "pickup"}, timeout=30, interruptible=True)
 
+    def reactions_start(self):
+        return self.command({"type": "reactions_start"}, timeout=5).get("enabled", False)
+
+    def reactions_stop(self):
+        self.command({"type": "reactions_stop"}, timeout=5)
+
     def grumble(self, wtf=False):
         return self.command({"type": "idle", "kind": "wtf" if wtf else "grumble"}, timeout=30, interruptible=True)
 

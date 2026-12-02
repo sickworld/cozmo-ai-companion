@@ -1326,7 +1326,7 @@ class ConversationTests(unittest.TestCase):
         conversation.reply.assert_not_called()
 
     def test_high_five_command_is_routed_to_robot(self):
-        robot = SimpleNamespace(move=Mock(return_value="High Five!"), say=lambda text: None)
+        robot = SimpleNamespace(move=Mock(return_value="Fist Bump abgeschlossen."), say=Mock(), last_move_succeeded=True)
         conversation = SimpleNamespace(reply=Mock())
         with patch("builtins.input", side_effect=["gib mir ein High Five", "/ende"]), \
              patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
@@ -1334,6 +1334,7 @@ class ConversationTests(unittest.TestCase):
              patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk"]), 0)
         robot.move.assert_called_once_with("highfive")
+        robot.say.assert_not_called()
         conversation.reply.assert_not_called()
 
     def test_completed_user_movement_looks_back_and_failed_motion_does_not(self):
@@ -1670,15 +1671,18 @@ class ConversationTests(unittest.TestCase):
                                 say_text=lambda text, **kwargs: (calls.append(("voice", text)), action)[1],
                                 play_anim_trigger=lambda trigger, **kwargs: (calls.append(("animation", trigger, kwargs)), action)[1],
                                 set_head_angle=lambda angle: self.fail("head must not move on charger"))
-        triggers = SimpleNamespace(CodeLabBlink="blink", CodeLabCurious="curious")
+        triggers = SimpleNamespace(CodeLabBlink="blink", CodeLabCurious="curious", CodeLabHappy="happy", CodeLabSneeze="sneeze")
         anim = SimpleNamespace(Triggers=triggers)
         util = SimpleNamespace(degrees=lambda n: n)
         with patch.dict(sys.modules, {"cozmo": SimpleNamespace(anim=anim, util=util), "cozmo.anim": anim, "cozmo.util": util}):
             idle_step(robot, MotionControl(), "hum")
             idle_step(robot, MotionControl(), "blink")
+            idle_step(robot, MotionControl(), "happy")
+            idle_step(robot, MotionControl(), "sneeze")
             skipped = idle_step(robot, MotionControl(), "head_up")
-        self.assertEqual([call[0] for call in calls], ["voice", "animation"])
-        self.assertEqual(calls[1][2], {"ignore_body_track": True, "ignore_head_track": True, "ignore_lift_track": True})
+        self.assertEqual([call[0] for call in calls], ["voice", "animation", "animation", "animation"])
+        for call in calls[1:]:
+            self.assertEqual(call[2], {"ignore_body_track": True, "ignore_head_track": True, "ignore_lift_track": True})
         self.assertIn("ausgelassen", skipped["message"])
 
     def test_idle_wait_logs_when_an_action_is_due(self):
@@ -1703,7 +1707,7 @@ class ConversationTests(unittest.TestCase):
 
         with patch("cosmobot.__main__.random.choice", side_effect=choose):
             self.assertNotEqual(choose_idle_action(False, True, None, 0, 0), "sleep")
-            self.assertEqual(choose_idle_action(False, True, None, 0, 3), "sleep")
+            self.assertEqual(choose_idle_action(False, True, None, 0, 6), "sleep")
         self.assertNotIn("sleep", options_seen[0])
         self.assertIn("sleep", options_seen[1])
 
@@ -1803,7 +1807,7 @@ class ConversationTests(unittest.TestCase):
         with patch.dict(sys.modules, {"cozmo": SimpleNamespace(anim=anim, util=util), "cozmo.anim": anim, "cozmo.util": util}), \
              patch("cosmobot.sdk_worker.random.choice", side_effect=lambda choices: choices[0]):
             self.assertFalse(idle_step(robot, MotionControl(), "comment")["failed"])
-        self.assertIn("Roboter", calls[0][0])
+        self.assertIn("Piep", calls[0][0])
         self.assertTrue(calls[0][1]["use_cozmo_voice"])
 
     def test_idle_head_stops_when_robot_is_picked_up(self):
@@ -1900,7 +1904,7 @@ class ConversationTests(unittest.TestCase):
         with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
              patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
-             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick(), IdleTick(), IdleTick(), IdleTick(), KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 7 + [KeyboardInterrupt()]), \
              patch("cosmobot.__main__.random.choice", side_effect=lambda options: "sleep" if "sleep" in options else options[0]), \
              patch("cosmobot.__main__.transcribe", side_effect=["Wie geht es dir?", ""]), \
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
@@ -2395,7 +2399,7 @@ class ConversationTests(unittest.TestCase):
         listener.model = object()
         callbacks = []
         with listener.listen(12, on_wake=lambda: callbacks.append("wake")) as result, wave.open(result, "rb") as recording:
-            self.assertEqual(recording.readframes(recording.getnframes()), speech + speech + silence * 12)
+            self.assertEqual(recording.readframes(recording.getnframes()), speech + speech + silence * 8)
         self.assertEqual(callbacks, ["wake"])
 
 

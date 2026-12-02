@@ -99,6 +99,48 @@ class PickupMonitor:
             return pending
 
 
+class NativeReactions:
+    """Enable the SDK's environmental reactions only during safe idle listening."""
+
+    def __init__(self, robot):
+        self.robot = robot
+        self.lock = threading.Lock()
+        self.enabled = False
+
+    def safe(self):
+        robot = self.robot
+        voltage = getattr(robot, "battery_voltage", None)
+        return (voltage is not None and voltage >= 3.5
+                and not any(getattr(robot, flag, False) for flag in
+                            ("is_on_charger", "is_picked_up", "is_falling", "is_cliff_detected", "is_carrying_block")))
+
+    def start(self):
+        with self.lock:
+            if self.enabled:
+                return True
+            if not self.safe():
+                return False
+            self.robot.enable_all_reaction_triggers(True)
+            self.enabled = True
+            return True
+
+    def stop(self):
+        with self.lock:
+            if not self.enabled:
+                return
+            self.robot.enable_all_reaction_triggers(False)
+            self.robot.stop_all_motors()
+            self.enabled = False
+
+    def stop_if_unsafe(self):
+        with self.lock:
+            if self.enabled and not self.safe():
+                self.robot.enable_all_reaction_triggers(False)
+                self.robot.stop_all_motors()
+                self.enabled = False
+                print("Umweltreaktionen: Wegen Akkustand oder Lage angehalten.", file=sys.stderr, flush=True)
+
+
 class MotionControl:
     def __init__(self):
         self.lock = threading.Lock()
@@ -313,7 +355,7 @@ def movement_completed(direction, message):
         "spin": "Ich habe mich im Kreis gedreht.",
         "dance": "Das hat Spaß gemacht!",
         "stamp": "Ich habe gestampft.",
-        "highfive": "Fist Bump! Ich habe eine Gabelbewegung erkannt.",
+        "highfive": "Fist Bump abgeschlossen.",
     }
     return expected.get(direction) == message and direction in expected
 
@@ -449,13 +491,21 @@ def high_five(robot, control):
 
     if not safe():
         return "High Five ausgelassen: Bitte prüfe Standort, Akku und Würfel."
-    print("Fist Bump: Einladung startet …", file=sys.stderr, flush=True)
-    if not perform(lambda: robot.say_text("Fist Bump! Warte kurz, dann beweg meine Gabel ganz leicht.", use_cozmo_voice=True), 10):
-        return "Die Einladung zum Fist Bump hat nicht geklappt."
+    def lower_lift():
+        if not safe():
+            return False
+        print("Fist Bump: Gabel wird abgesenkt …", file=sys.stderr, flush=True)
+        return perform(lambda: robot.set_lift_height(0.0, max_speed=1.5), 8)
+
+    print("Fist Bump: Einladungsanimation startet …", file=sys.stderr, flush=True)
+    animation_started = time.monotonic()
     if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpRequestOnce, ignore_body_track=True), 12):
-        return "Die High-Five-Animation hat nicht geklappt."
+        lower_lift()
+        return "Der Fist Bump hat gerade nicht geklappt."
+    print(f"Fist Bump: Einladung beendet ({time.monotonic() - animation_started:.1f} s).", file=sys.stderr, flush=True)
     baseline = getattr(robot, "lift_ratio", None)
     if not isinstance(baseline, (int, float)) or not math.isfinite(baseline):
+        lower_lift()
         return "Ich kann meine Gabelposition für das High Five gerade nicht auslesen."
     print("Fist Bump: Warte bis zu 8 Sekunden auf eine leichte Gabelbewegung …", file=sys.stderr, flush=True)
     deadline = time.monotonic() + 8
@@ -466,10 +516,15 @@ def high_five(robot, control):
         if isinstance(position, (int, float)) and math.isfinite(position) and abs(position - baseline) >= 0.05:
             print("Fist Bump: Gabelbewegung erkannt; Erfolgsanimation startet …", file=sys.stderr, flush=True)
             if not perform(lambda: robot.play_anim_trigger(Triggers.FistBumpSuccess, ignore_body_track=True), 12):
+                lower_lift()
                 return "Ich habe eine Gabelbewegung erkannt, aber die High-Five-Animation hat nicht geklappt."
-            return "Fist Bump! Ich habe eine Gabelbewegung erkannt."
+            if not lower_lift():
+                return "Fist Bump erkannt, aber meine Gabel konnte ich nicht absenken."
+            return "Fist Bump abgeschlossen."
         time.sleep(0.1)
-    return "Ich habe keine Gabelbewegung erkannt. Versuch es gern noch einmal."
+    if not lower_lift():
+        return "Meine Gabel konnte ich nicht absenken."
+    return "Lass mich nicht hängen! Versuch es noch einmal."
 
 
 def gesture_robot(robot, control, kind):
@@ -666,17 +721,19 @@ def idle_step(robot, control, kind):
     elif kind == "hum":
         action = control.start(lambda: robot.say_text("Hm, hm, hmm.", use_cozmo_voice=True))
     elif kind == "comment":
-        phrase = random.choice(("Hallo? Bin ich hier der einzige Roboter mit Terminen?",
+        phrase = random.choice(("Piep! Ich bin noch da!", "Ich übe mein freundlichstes Robotergesicht!",
+                                "Hallo? Bin ich hier der einzige Roboter mit Terminen?",
                                 "Ich glaube, meine Räder schlafen gleich ein!",
                                 "Was für ein ruhiger Tag für einen Roboter."))
         action = control.start(lambda: robot.say_text(phrase, use_cozmo_voice=True))
-    elif kind in {"blink", "curious", "sleep"}:
+    elif kind in {"blink", "curious", "happy", "sneeze", "sleep"}:
         if kind == "sleep":
             action = control.start(lambda: robot.play_anim_trigger(
                 Triggers.CodeLabSleep, loop_count=3, ignore_body_track=True,
                 ignore_head_track=True, ignore_lift_track=True))
         else:
-            trigger = Triggers.CodeLabBlink if kind == "blink" else Triggers.CodeLabCurious
+            trigger = getattr(Triggers, {"blink": "CodeLabBlink", "curious": "CodeLabCurious",
+                                         "happy": "CodeLabHappy", "sneeze": "CodeLabSneeze"}[kind])
             action = control.start(lambda: robot.play_anim_trigger(
                 trigger, ignore_body_track=True, ignore_head_track=True, ignore_lift_track=True))
     elif kind in {"head_up", "head_down"}:
@@ -967,11 +1024,13 @@ def serve(robot):
                     "pending_explore": None, "pickup_interrupted": False}
     pickup_monitor = PickupMonitor()
     pickup_shutdown = threading.Event()
+    native_reactions = NativeReactions(robot)
 
     def watch_pickup():
         warned = False
         while not pickup_shutdown.wait(0.2):
             try:
+                native_reactions.stop_if_unsafe()
                 newly_picked = pickup_monitor.update(bool(getattr(robot, "is_picked_up", False)),
                                                      bool(getattr(robot, "is_falling", False)))
                 if not newly_picked:
@@ -1038,6 +1097,15 @@ def serve(robot):
                 break
             if request.get("type") == "pickup_poll":
                 send({"ok": True, "pickup": pickup_monitor.take()})
+                continue
+            if request.get("type") == "reactions_start":
+                enabled = native_reactions.start()
+                print("Umweltreaktionen: " + ("aktiv." if enabled else "wegen Akkustand oder Lage pausiert."), file=sys.stderr, flush=True)
+                send({"ok": True, "enabled": enabled})
+                continue
+            if request.get("type") == "reactions_stop":
+                native_reactions.stop()
+                send({"ok": True})
                 continue
             if request.get("type") in {"move", "explore", "idle", "look_after_move"}:
                 with speech_lock:
@@ -1163,6 +1231,7 @@ def serve(robot):
             send({"ok": False, "error": "SDK-Befehl fehlgeschlagen: " + type(exc).__name__})
     pickup_shutdown.set()
     pickup_thread.join(timeout=1)
+    native_reactions.stop()
 
 
 def main():
