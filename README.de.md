@@ -33,10 +33,12 @@ Cozmo selbst hat kein Mikrofon. Sprich in Richtung des ausgewählten Mac-Mikrofo
 | „Was siehst du?“, „wer bin ich?“ | Kamerabild beschreiben oder Gesicht abfragen |
 | „Wie viel Akku hast du?“ | Akkuspannung über das SDK auslesen |
 | „Erzähl mir einen Witz“, „schimpf mal“ | Witz mit Lachen oder spielerisches Schimpfen |
+| „Mach das Büro an“, „dimme das Licht im Wohnzimmer auf 30 Prozent“ | Hue-Lampe oder Raum über die lokale Bridge steuern |
+| „Wie ist das Wetter in Berlin, Deutschland?“, „Wie spät ist es?“ | Wetter, Uhrzeit und Datum abfragen |
 
 Mehr Details stehen unter [Bewegung](#bewegung), [Kamera, Gesichter und Persönlichkeit](#kamera-gesichter-und-persönlichkeit) und [Akku](#akku). Architektur und offene Punkte: [Architektur](docs/ARCHITECTURE.md) · [Plan](PLAN.md).
 
-Philips Hue und Wetterabfragen sind noch nicht eingebaut. Die [Recherche und der Umsetzungsvorschlag](docs/SMART_HOME_RESEARCH.md) beschreiben Voraussetzungen und offene Fragen.
+Die optionalen [Hue- und Wetterfunktionen](#hue-wetter-und-uhrzeit) sind eingebaut. Hue wurde mit einer echten Bridge und einer einzelnen Lampe getestet; eine Wetter-Beispielanfrage an Open-Meteo war erfolgreich. Weitere Geräte und Sprachvarianten können sich anders verhalten.
 
 ## Voraussetzungen
 
@@ -75,6 +77,26 @@ OPENAI_API_KEY=HIER_DEN_EIGENEN_SCHLÜSSEL_EINTRAGEN
 Keinen Schlüssel im Chat oder in Screenshots teilen. Alternativ kann `OPENAI_API_KEY` als Umgebungsvariable gesetzt werden; ein nicht leerer Eintrag in `.env` hat Vorrang.
 
 Das Dialogmodell ist standardmäßig `gpt-6-luna` und muss im eigenen API-Konto verfügbar sein. Bei Bedarf ein anderes verfügbares Modell als Umgebungsvariable setzen, zum Beispiel `OPENAI_MODEL=gpt-4o-mini ./start.sh`. Das Bildmodell wird separat mit `COSMOBOT_VISION_MODEL` gewählt.
+
+## Hue, Wetter und Uhrzeit
+
+Hue ist optional und benötigt eine Hue Bridge mit CLIP-API v2 im vom Mac erreichbaren lokalen Netzwerk. Die alte runde Bridge ohne v2 wird nicht unterstützt. Die Cozmo-App bleibt für den Roboter weiter nötig. Einmalig die lokale IP-Adresse in der Hue-App nachschauen und mit der tatsächlichen Adresse ausführen:
+
+```bash
+.venv/bin/python -m cosmobot.hue_setup 192.168.1.50
+```
+
+Die Bridge-Adresse bestätigen, auf Aufforderung die Taste an der Bridge drücken und Enter drücken. Beim ersten Verbinden wird das Zertifikat der angegebenen IP übernommen; kontrolliere deshalb die Adresse sorgfältig. Danach wird sein Fingerabdruck vor jeder Anfrage überprüft. Der Hue-Zugangsschlüssel und der Fingerabdruck stehen nur in der Git-ignorierten Datei `.cosmobot-hue.json` mit eingeschränkten Rechten. Beim Wechsel der Bridge oder ihres Zertifikats ist eine neue Einrichtung nötig. Zugangsdaten nicht teilen.
+
+Beispiele: „Mach das Büro an“, „Schalte das Licht im Wohnzimmer aus“, „Dimme das Licht im Wohnzimmer auf 30 Prozent“, „Mach die Stehlampe blau“ und „Welche Lichter habe ich?“. Die Namen müssen zu einem eindeutigen Hue-Raum oder einer Lampe passen. Mehrdeutige und verneinte Anfragen werden nicht ausgeführt; bitte den vollständigen Befehl dann mit eindeutigem Namen wiederholen. Ein gleichnamiger Raum mit genau einer zugehörigen Lampe zählt als ein Ziel. Farben benötigen unterstützte Lampen. Die Bridge bestätigt den Auftrag; dass jede Lampe ihn physisch ausgeführt hat, wird nicht garantiert.
+
+Für Wetterfragen wie „Wie ist das Wetter in Berlin, Deutschland?“ oder „Regnet es morgen in Berlin, Deutschland?“ werden Ort und Koordinaten an [Open-Meteo](https://open-meteo.com/) übertragen. Optional kann in `.env` ein Standardort stehen:
+
+```text
+COSMOBOT_WEATHER_LOCATION=Berlin, Deutschland
+```
+
+Bei mehrdeutigen Orten die Frage mit Region oder Land wiederholen. Tageswerte sind Vorhersagen; die höchste stündliche Niederschlagswahrscheinlichkeit ist keine Tageswahrscheinlichkeit. Die Daten stammen von [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); Temperaturen werden gerundet und Wettercodes übersetzt. Die kostenlose API ist für [nicht kommerzielle Nutzung](https://open-meteo.com/en/terms) vorgesehen. „Wie spät ist es?“ und „Welcher Tag ist heute?“ beantwortet Cozmo lokal anhand der Mac-Zeit.
 
 ## Gespräch und Mikrofon
 

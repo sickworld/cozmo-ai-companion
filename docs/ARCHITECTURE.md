@@ -28,6 +28,8 @@ The main process uses Python 3.11+ and handles the microphone, configuration, an
 | `personality.py` | Occasional context-specific remarks with cooldowns |
 | `motion_intent.py` | Classify some flexible movement requests and validate bounded action plans |
 | `commands.py`, `movement.py` | Narrow German command patterns; other text goes to dialogue |
+| `hue.py`, `hue_setup.py` | Local Hue v2 commands, pairing and certificate pinning |
+| `weather.py`, `local_info.py`, `settings.py` | Open-Meteo queries, local date/time and optional configuration |
 | `sdk_robot.py`, `sdk_worker.py` | Process bridge, SDK actions, camera, faces, battery, and movement |
 | `robot.py` | Console adapter and experimental direct PyCozmo route |
 | `tests/` | Hardware-free tests with fakes |
@@ -47,6 +49,8 @@ The explicitly selected `--eingabe automatisch` mode does not use a wake word: d
 The dialogue sends text and up to six conversation turns to the Responses API with `store=False`. Explicitly saved notes and a locally recognized name may be included as context. For a vision command, one JPEG is passed over the SDK bridge to the image request; the application does not persist the image in a project file or conversation history. API requests can incur charges, and the provider's data-handling terms still apply.
 
 An additional Responses API request classifies some directly addressed movement phrases that did not match a local command. Its structured output is checked against a local allowlist and limited to three fixed-size actions. A sequence stops after an interruption or any step not explicitly confirmed successful by the SDK worker. Unclear, negated, conditional, or quantified phrases fail closed; model interpretation can still be wrong.
+
+Hue, weather and local clock intents are handled before movement interpretation and the general dialogue. Hue actions require an unambiguous exact target, limited intent and a valid CLIP v2 confirmation. Hue pairing is explicit, pins the initially accepted bridge certificate, and stores the application key in an owner-only Git-ignored file; neither key nor Hue inventory is sent to OpenAI. Open-Meteo receives the location and coordinates only for weather queries. Clock and date are local.
 
 ## Faces, battery, and motors
 

@@ -18,7 +18,7 @@ Native autonomous Freeplay is enabled by default in SDK wake-word mode once Cozm
 
 See [command examples](#german-command-examples), [privacy](#privacy-and-data-handling), or [troubleshooting](docs/TROUBLESHOOTING.md).
 
-Philips Hue and weather queries are not implemented yet; see the [research and implementation proposal](docs/SMART_HOME_RESEARCH.md) (German).
+Optional [Philips Hue and weather features](#hue-weather-and-time) are available. Hue pairing and one light were tested with a real bridge; a public weather example was tested with Open-Meteo.
 
 ## Requirements
 
@@ -63,6 +63,26 @@ OPENAI_MODEL=gpt-4o-mini ./start.sh
 ```
 
 Image descriptions use `gpt-4o-mini` by default; override it with `COSMOBOT_VISION_MODEL` if needed. These model variables are environment variables, not entries read from `.env`.
+
+## Hue, weather, and time
+
+Hue is optional and requires a Hue Bridge with the CLIP v2 API reachable on the Mac's local network; the older round bridge without v2 is not supported. The Cozmo app is still required for the robot. Look up the bridge's local IP in the Hue app and run the setup with that address:
+
+```bash
+.venv/bin/python -m cosmobot.hue_setup 192.168.1.50
+```
+
+Confirm the bridge address, press its button when prompted, then press Enter. Setup trusts the certificate initially presented at the specified IP, so verify the address carefully. Subsequent requests verify its fingerprint before sending credentials. The Git-ignored `.cosmobot-hue.json` stores the key and fingerprint with owner-only permissions; re-pair if the bridge or certificate changes. Do not share the key.
+
+Examples: `Mach das Büro an`, `Schalte das Licht im Wohnzimmer aus`, `Dimme das Licht im Wohnzimmer auf 30 Prozent`, `Mach die Stehlampe blau`, and `Welche Lichter habe ich?`. Give one unambiguous Hue room or light name. Negated and ambiguous requests are not executed; repeat the full command with one clear name. A same-named room and its only light count as one target. Colors require compatible lights. A bridge acknowledgment does not guarantee every bulb physically responded.
+
+For `Wie ist das Wetter in Berlin, Deutschland?` or `Regnet es morgen in Berlin, Deutschland?`, the location and coordinates are sent to [Open-Meteo](https://open-meteo.com/). Optionally set a default location in `.env`:
+
+```text
+COSMOBOT_WEATHER_LOCATION=Berlin, Deutschland
+```
+
+If the location is ambiguous, repeat the question with a region or country. Daily values are forecasts; the maximum hourly precipitation probability is not the chance of any rain during the entire day. Weather data: [Open-Meteo](https://open-meteo.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); temperatures are rounded and weather codes translated. The free API is for [non-commercial use](https://open-meteo.com/en/terms). `Wie spät ist es?` and `Welcher Tag ist heute?` use the Mac's local time without a network request.
 
 ## Conversation and microphone
 
@@ -171,6 +191,7 @@ The terminal shows the current voltage and the highest sampled voltage since sta
 - The camera sends a single image to OpenAI only after a matching vision command. The application does not save that image as a project file or keep it in the conversation history.
 - Face enrollment is an explicit command using the Cozmo SDK and is saved on the robot. Recognition can be wrong. A locally recognized name may be included in subsequent AI conversation context.
 - Explicit notes are stored in the Git-ignored `.cosmobot-memory.json` with owner-only permissions; up to 20 notes are kept. They may be sent to OpenAI as context for normal AI requests. Audio, keys, models, local environments, diagnostics, and notes are ignored by Git.
+- Hue commands use the paired local bridge, with credentials stored in Git-ignored `.cosmobot-hue.json`. Weather requests send the queried location and coordinates to Open-Meteo; time and date are resolved locally.
 - API requests use `store=False`; the API provider's own data-handling terms still apply. The SDK worker does not receive `OPENAI_API_KEY` as an environment variable, but it runs with the same filesystem permissions as the main process.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and [Troubleshooting](docs/TROUBLESHOOTING.md) for microphone, SDK, and docking help. Redact keys, network details, device identifiers, names, and private content before sharing logs.

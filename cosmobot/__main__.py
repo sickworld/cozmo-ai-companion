@@ -12,6 +12,8 @@ import time
 
 from .conversation import DemoConversation, openai_conversation
 from .commands import capability_command, enrollment_name_reply
+from .hue import handle_hue, hue_intent
+from .local_info import local_info
 from .movement import movement_command
 from .memory import Memory
 from .motion_intent import interpret_motion, needs_motion_model
@@ -19,6 +21,7 @@ from .personality import Personality
 from .robot import ConsoleRobot, connect_robot
 from .sdk_robot import connect_sdk
 from .voice import NoSpeechDetected, transcribe, transcribe_recording
+from .weather import handle_weather, weather_intent
 from .wakeword import ExplorationStopped, IdleTick, PersonDetected, PickupDetected, WakeListener, strip_wake
 
 IDLE_ACTION_LABELS = {
@@ -397,6 +400,9 @@ def main(argv=None):
                         personality.conversation()
                     memory_answer = memory.handle(text)
                     capability, value = capability_command(text)
+                    hue_request = hue_intent(text) if not movement and memory_answer is None and capability is None else None
+                    weather_request = weather_intent(text) if not movement and memory_answer is None and capability is None and hue_request is None else None
+                    local_answer = local_info(text) if not movement and memory_answer is None and capability is None and hue_request is None and weather_request is None else None
                     wants_joke = joke_requested(text, previous_joke)
                     previous_joke = False
                     already_spoken = False
@@ -413,7 +419,7 @@ def main(argv=None):
                     planned_actions = None
                     movement_succeeded = False
                     clarify_motion = False
-                    if (not movement and memory_answer is None and capability is None and not pending_enrollment_until
+                    if (not movement and memory_answer is None and capability is None and hue_request is None and weather_request is None and local_answer is None and not pending_enrollment_until
                             and hasattr(robot, "move") and hasattr(conversation, "client") and hasattr(conversation, "model")):
                         try:
                             if needs_motion_model(text):
@@ -430,6 +436,14 @@ def main(argv=None):
                             clarify_motion = True
                     if memory_answer is not None:
                         answer = memory_answer
+                    elif hue_request is not None:
+                        print("Hue: Anfrage wird bearbeitet …", flush=True)
+                        answer = handle_hue(text, hue_request)
+                    elif weather_request is not None:
+                        print("Wetter: Daten werden abgerufen …", flush=True)
+                        answer = handle_weather(weather_request)
+                    elif local_answer is not None:
+                        answer = local_answer
                     elif clarify_motion:
                         answer = "Ich bin mir bei der Bewegung nicht sicher und bleibe stehen. Sag mir bitte eine klare Richtung."
                     elif movement:

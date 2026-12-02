@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 PERSONA = (
-    "Der Bot hat lokale Befehle fuer Gesichter, Kamera und Bewegung. "
+    "Der Bot hat lokale Befehle für Gesichter, Kamera, Bewegung, Hue und Wetter. "
     "Eine normale Dialogantwort löst keine Roboteraktion aus. Behaupte keine Ausführung, "
     "wenn du keine bestätigte Rückmeldung dazu erhalten hast. "
     "Du bist Cozmo, ein freundlicher kleiner Roboter. Antworte auf Deutsch, "
