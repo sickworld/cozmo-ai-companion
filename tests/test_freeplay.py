@@ -69,6 +69,18 @@ class FreeplayTests(unittest.TestCase):
         robot.enable_all_reaction_triggers.assert_called_with(False)
         self.assertTrue(native.enabled)  # Cleanup can be retried; no new action is started.
 
+    def test_freeplay_restarts_only_after_pickup_state_is_safe(self):
+        robot = self.make_robot()
+        native = NativeReactions(robot)
+        self.assertTrue(native.start(freeplay=True))
+        robot.is_picked_up = True
+        native.stop_if_unsafe()
+        self.assertFalse(native.start(freeplay=True))
+        self.assertEqual(robot.start_freeplay_behaviors.call_count, 1)
+        robot.is_picked_up = False
+        self.assertTrue(native.start(freeplay=True))
+        self.assertEqual(robot.start_freeplay_behaviors.call_count, 2)
+
     def test_wake_stops_freeplay_before_listening_feedback(self):
         calls = []
         robot = SimpleNamespace(freeplay_start=lambda: (calls.append("start") or True),

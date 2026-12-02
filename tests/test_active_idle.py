@@ -30,8 +30,8 @@ class ActiveIdleTests(unittest.TestCase):
         self.assertEqual(calls, ["explore"])
         self.assertIn("Cozmo kann selbst aktiv werden", output.getvalue())
 
-    def test_pickup_reaction_interruption_only_stops_idle_for_explicit_stop_or_monitor_failure(self):
-        for reason, active in (("pickup", True), (None, True), ("stop", False), ("monitor_error", False)):
+    def test_pickup_reaction_stop_preserves_idle_but_monitor_failure_disables_it(self):
+        for reason, active in (("pickup", True), (None, True), ("stop", True), ("monitor_error", False)):
             with self.subTest(reason=reason):
                 pending = iter([True, False])
                 robot = SimpleNamespace(say=lambda text: None, capability=lambda name: {"low": False},

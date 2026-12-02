@@ -684,11 +684,14 @@ def main(argv=None):
                             if search_interruption and search_interruption != "pickup":
                                 exploring = False
                                 idle_enabled = False
-                        elif reason in {"stop", "monitor_error"}:
+                        elif reason == "monitor_error":
                             exploring = False
                             idle_enabled = False
                             followup = False
-                            print("Hochheben: Eigenständige Aktionen sind ausgeschaltet.", flush=True)
+                            print("Hochheben: Mikrofonüberwachung nicht verfügbar; eigenständige Aktionen sind ausgeschaltet.", flush=True)
+                        elif reason == "stop":
+                            followup = False
+                            print("Hochheben: Schimpfen gestoppt; eigenständige Aktionen bleiben aktiviert und starten wieder, sobald es sicher ist.", flush=True)
                         else:
                             followup = False
                             print("Hochheben: Unterbrochen; eigenständige Aktionen bleiben aktiv.", flush=True)
