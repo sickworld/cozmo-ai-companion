@@ -1,5 +1,6 @@
 """Conversation history and the OpenAI Responses API adapter."""
 
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,16 @@ PERSONA = (
     "schreibe Abkürzungen aus. Verwende keine Emoojis, denn deine Antworten werden vorgelesen."
 )
 
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string"},
+        "expression": {"type": "string", "enum": ["talk", "happy", "curious", "thoughtful"]},
+    },
+    "required": ["answer", "expression"],
+    "additionalProperties": False,
+}
+
 
 class OpenAIConversation:
     def __init__(self, client, model="gpt-6-luna", max_turns=6, memory=None):
@@ -23,6 +34,7 @@ class OpenAIConversation:
         self.history = []
         self.memory = memory
         self.recognized_name = None
+        self.last_expression = "talk"
 
     def reply(self, text):
         messages = self.history + [{"role": "user", "content": text}]
@@ -35,12 +47,29 @@ class OpenAIConversation:
             instructions += "\nDie lokale Gesichtserkennung vermutet, dass " + self.recognized_name + " zu sehen ist; sie kann sich irren."
         response = self.client.responses.create(
             model=self.model,
-            instructions=instructions,
+            instructions=instructions + " Wähle passend zur Antwort eine dezente Körpersprache: talk, happy, curious oder thoughtful.",
             input=messages,
+            text={"format": {"type": "json_schema", "name": "cozmo_reply", "strict": True, "schema": REPLY_SCHEMA}},
             max_output_tokens=350,
             store=False,
         )
-        answer = response.output_text.strip()
+        raw = response.output_text.strip()
+        self.last_expression = "talk"
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            result = None
+        if isinstance(result, dict):
+            answer = result.get("answer", "")
+            expression = result.get("expression")
+            if not isinstance(answer, str) or expression not in REPLY_SCHEMA["properties"]["expression"]["enum"]:
+                raise RuntimeError("Das Modell hat eine ungültige Antwort zurückgegeben.")
+            self.last_expression = expression
+            answer = answer.strip()
+        elif raw.startswith("{"):
+            raise RuntimeError("Das Modell hat eine ungültige Antwort zurückgegeben.")
+        else:
+            answer = raw
         if not answer:
             raise RuntimeError("Das Modell hat keine Textantwort zurückgegeben.")
         self.history = (messages + [{"role": "assistant", "content": answer}])[-2 * self.max_turns:]

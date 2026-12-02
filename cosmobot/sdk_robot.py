@@ -17,10 +17,13 @@ class SDKRobot:
         self.last_move_interrupted = False
         self.last_move_interrupt_reason = None
         self.last_move_succeeded = False
+        self.last_speech_interrupt_reason = None
         self._command_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._pickup_lock = threading.Lock()
         self._pickup_pending = False
+        self._face_watching = False
+        self._face_pending = False
 
     def receive(self, timeout=30):
         ready, _, _ = select.select([self.process.stdout], [], [], timeout)
@@ -86,7 +89,17 @@ class SDKRobot:
 
     def say(self, text, interruptible=True):
         print(f"Cozmo: {text}")
+        self.last_speech_interrupt_reason = None
         response = self.command({"type": "say", "text": text}, timeout=90, interruptible=interruptible)
+        self.last_speech_interrupt_reason = response.get("interrupt_reason")
+        return bool(response.get("interrupted"))
+
+    def say_expressive(self, text, expression):
+        print(f"Cozmo: {text}")
+        print(f"Sprechgestik: {expression} …", flush=True)
+        self.last_speech_interrupt_reason = None
+        response = self.command({"type": "say", "text": text, "expression": expression}, timeout=90, interruptible=True)
+        self.last_speech_interrupt_reason = response.get("interrupt_reason")
         return bool(response.get("interrupted"))
 
     def say_acknowledgement(self, text):
@@ -120,10 +133,26 @@ class SDKRobot:
         return self.command({"type": "idle", "kind": kind}, timeout=timeout, interruptible=True, exploration=True)
 
     def poll_pickup(self):
-        response = self.command({"type": "pickup_poll"}, timeout=5)
-        if response.get("pickup"):
-            with self._pickup_lock:
+        with self._pickup_lock:
+            watch_faces = self._face_watching
+        response = self.command({"type": "pickup_poll", "watch_faces": watch_faces}, timeout=5)
+        with self._pickup_lock:
+            if response.get("pickup"):
                 self._pickup_pending = True
+            if response.get("person") and self._face_watching:
+                self._face_pending = True
+
+    def watch_faces(self, enabled):
+        with self._pickup_lock:
+            self._face_watching = enabled
+            if not enabled:
+                self._face_pending = False
+
+    def take_face_event(self):
+        with self._pickup_lock:
+            pending = self._face_pending
+            self._face_pending = False
+            return pending
 
     def take_pickup_event(self):
         with self._pickup_lock:
@@ -179,9 +208,16 @@ def connect_sdk():
     environment.pop("OPENAI_API_KEY", None)
     process = subprocess.Popen(
         [str(python), "-u", "-m", "cosmobot.sdk_worker"], cwd=root,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env=environment,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=environment,
         start_new_session=True,
     )
+    def relay_diagnostics():
+        for line in process.stderr:
+            sys.stderr.write(line)
+            sys.stderr.flush()
+
+    diagnostic_thread = threading.Thread(target=relay_diagnostics, daemon=True)
+    diagnostic_thread.start()
     robot = SDKRobot(process)
     try:
         if robot.receive(timeout=30).get("status") != "ready":
@@ -202,3 +238,5 @@ def connect_sdk():
                     process.wait()
         process.stdin.close()
         process.stdout.close()
+        diagnostic_thread.join(timeout=3)
+        process.stderr.close()

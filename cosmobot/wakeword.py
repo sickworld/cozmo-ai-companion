@@ -31,6 +31,10 @@ class PickupDetected(Exception):
     """The SDK reported that Cozmo was picked up."""
 
 
+class PersonDetected(Exception):
+    """Cozmo saw a face while waiting for the wake phrase."""
+
+
 def strip_wake(text):
     text = WAKE.sub("", text, count=1).lstrip(" ,.!?;:-")
     return text if text.strip(" ,.!?;:-") else ""

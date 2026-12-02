@@ -1,15 +1,32 @@
 import unittest
+import io
+import json
+import queue
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cosmobot.sdk_worker import MotionControl, MovementStopped, PickupMonitor, idle_step
+from cosmobot.sdk_worker import MotionControl, MovementStopped, PersonMonitor, PickupMonitor, idle_step, serve
 from cosmobot.sdk_robot import SDKRobot
 from cosmobot.__main__ import listen_for_wake
-from cosmobot.wakeword import PickupDetected, WakeListener
+from cosmobot.wakeword import PersonDetected, PickupDetected, WakeListener
 
 
 class PickupAndSleepTests(unittest.TestCase):
+    def test_person_detection_requires_a_new_sighting_and_respects_cooldown(self):
+        now = [0]
+        monitor = PersonMonitor(clock=lambda: now[0], cooldown=45, absence=3)
+        self.assertTrue(monitor.observe(True))
+        self.assertFalse(monitor.observe(True))
+        now[0] = 2
+        self.assertFalse(monitor.observe(False))
+        self.assertFalse(monitor.observe(True))
+        now[0] = 6
+        self.assertFalse(monitor.observe(False))
+        now[0] = 46
+        self.assertTrue(monitor.observe(True))
+        self.assertFalse(monitor.observe(True))
+
     def test_pickup_fires_once_per_hold_and_waits_until_falling_ends(self):
         now = [0]
         monitor = PickupMonitor(clock=lambda: now[0], cooldown=8)
@@ -196,6 +213,59 @@ class PickupAndSleepTests(unittest.TestCase):
         with patch("sys.stdout", new_callable=__import__("io").StringIO), self.assertRaises(PickupDetected):
             listen_for_wake(SimpleNamespace(listen=listen), robot, 6, idling=True, planned_action="blink")
         self.assertEqual(closed, [True])
+
+    def test_waiting_detects_person_from_background_poll_and_disables_watching(self):
+        detected = threading.Event()
+        watching = []
+        pending = [False]
+        def poll():
+            pending[0] = True
+            detected.set()
+        def take():
+            value = pending[0]
+            pending[0] = False
+            return value
+        def listen(seconds, **kwargs):
+            self.assertTrue(detected.wait(2))
+            kwargs["on_idle_check"]()
+        robot = SimpleNamespace(poll_pickup=poll, take_pickup_event=lambda: False,
+                                watch_faces=watching.append, take_face_event=take)
+        with patch("sys.stdout", new_callable=__import__("io").StringIO), self.assertRaises(PersonDetected):
+            listen_for_wake(SimpleNamespace(listen=listen), robot, 6, idling=True, planned_action="blink")
+        self.assertEqual(watching, [True, False])
+
+    def test_face_failure_does_not_break_pickup_polling(self):
+        class Input:
+            def __init__(self):
+                self.lines = queue.Queue()
+            def __iter__(self):
+                return self
+            def __next__(self):
+                line = self.lines.get(timeout=3)
+                if line is None:
+                    raise StopIteration
+                return line
+
+        class World:
+            @property
+            def visible_faces(self):
+                raise RuntimeError("camera unavailable")
+
+        robot = SimpleNamespace(world=World(), is_picked_up=False, is_falling=False)
+        source = Input()
+        output = io.StringIO()
+        with patch("sys.stdin", source), patch("cosmobot.sdk_worker.protocol_output", output), \
+             patch("sys.stderr", new_callable=io.StringIO):
+            worker = threading.Thread(target=serve, args=(robot,))
+            worker.start()
+            source.lines.put('{"type":"pickup_poll","watch_faces":true}\n')
+            source.lines.put('{"type":"pickup_poll","watch_faces":true}\n')
+            source.lines.put('{"type":"close"}\n')
+            source.lines.put(None)
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        results = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(results[1:], [{"ok": True, "pickup": False, "person": False}] * 2)
 
 
 if __name__ == "__main__":

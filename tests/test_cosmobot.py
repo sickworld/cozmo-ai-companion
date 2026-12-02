@@ -22,7 +22,7 @@ from cosmobot.personality import Personality
 from cosmobot.robot import CozmoRobot, pad_audio, prioritize_audio, raise_pitch, speech_text
 from cosmobot.sdk_worker import MotionControl, MovementStopped, SDKDisconnected, dock_robot, explore_step, find_charger, idle_step, look_after_movement, move_robot, robot_capability, serve, split_text
 from cosmobot.voice import NoSpeechDetected, record_wav
-from cosmobot.wakeword import ExplorationStopped, IdleTick, WAKE, WakeListener, strip_wake
+from cosmobot.wakeword import ExplorationStopped, IdleTick, PersonDetected, WAKE, WakeListener, strip_wake
 from cosmobot.__main__ import BatteryTracker, choose_idle_action, listen_for_wake, main
 
 
@@ -1707,7 +1707,7 @@ class ConversationTests(unittest.TestCase):
 
         with patch("cosmobot.__main__.random.choice", side_effect=choose):
             self.assertNotEqual(choose_idle_action(False, True, None, 0, 0), "sleep")
-            self.assertEqual(choose_idle_action(False, True, None, 0, 6), "sleep")
+            self.assertEqual(choose_idle_action(False, True, None, 0, 9), "sleep")
         self.assertNotIn("sleep", options_seen[0])
         self.assertIn("sleep", options_seen[1])
 
@@ -1904,7 +1904,7 @@ class ConversationTests(unittest.TestCase):
         with patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
              patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
              patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
-             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 7 + [KeyboardInterrupt()]), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[IdleTick()] * 10 + [KeyboardInterrupt()]), \
              patch("cosmobot.__main__.random.choice", side_effect=lambda options: "sleep" if "sleep" in options else options[0]), \
              patch("cosmobot.__main__.transcribe", side_effect=["Wie geht es dir?", ""]), \
              patch("cosmobot.__main__.time.sleep"), patch("sys.stdout", new_callable=io.StringIO):
@@ -1972,6 +1972,19 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
         self.assertEqual(calls, ["pickup"])
         self.assertIn("Hochheben erkannt", output.getvalue())
+
+    def test_new_visible_person_gets_a_happy_reaction(self):
+        calls = []
+        robot = SimpleNamespace(say=lambda text: None, capability=lambda name: {"low": False},
+                                idle_step=lambda kind: (calls.append(kind) or {}))
+        with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
+             patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
+             patch("cosmobot.__main__.WakeListener", return_value=SimpleNamespace()), \
+             patch("cosmobot.__main__.listen_for_wake", side_effect=[PersonDetected(), KeyboardInterrupt()]), \
+             patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk", "--eingabe", "aktivierung"]), 0)
+        self.assertEqual(calls, ["happy"])
+        self.assertIn("Person erkannt: Reaktion abgeschlossen", output.getvalue())
 
     def test_failed_pickup_reaction_returns_to_listening(self):
         robot = SimpleNamespace(
@@ -2260,6 +2273,30 @@ class ConversationTests(unittest.TestCase):
             conversation.reply("fehlgeschlagen")
         self.assertEqual(len(conversation.history), 4)
         self.assertNotIn("fehlgeschlagen", str(conversation.history))
+
+    def test_ai_answer_can_choose_a_bounded_expression_without_leaking_json_into_speech(self):
+        responses = Responses()
+        responses.answer = '{"answer":"Das freut mich!","expression":"happy"}'
+        conversation = OpenAIConversation(SimpleNamespace(responses=responses))
+        self.assertEqual(conversation.reply("Wie geht es dir?"), "Das freut mich!")
+        self.assertEqual(conversation.last_expression, "happy")
+        self.assertEqual(conversation.history[-1]["content"], "Das freut mich!")
+        self.assertEqual(responses.calls[0]["text"]["format"]["type"], "json_schema")
+
+        responses.answer = '{"answer":"Hallo!","expression":"drive"}'
+        with self.assertRaises(RuntimeError):
+            conversation.reply("Hallo")
+
+    def test_ai_answer_uses_expressive_speech_when_supported(self):
+        conversation = SimpleNamespace(client=object(), last_expression="curious", reply=lambda text: "Das ist spannend!")
+        robot = SimpleNamespace(say=Mock(), say_expressive=Mock(return_value=False))
+        with patch("builtins.input", side_effect=["Erzähl mir etwas", "/ende"]), \
+             patch("cosmobot.__main__.openai_conversation", return_value=conversation), \
+             patch("cosmobot.__main__.connect_sdk", return_value=__import__("contextlib").nullcontext(robot)), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--ki", "openai", "--roboter", "sdk"]), 0)
+        robot.say_expressive.assert_called_once_with("Das ist spannend!", "curious")
+        robot.say.assert_not_called()
 
     def test_demo_can_run_without_external_services(self):
         with patch("builtins.input", side_effect=["Hallo", "/ende"]), patch("sys.stdout", new_callable=io.StringIO) as out:

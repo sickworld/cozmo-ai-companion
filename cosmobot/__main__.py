@@ -18,7 +18,7 @@ from .personality import Personality
 from .robot import ConsoleRobot, connect_robot
 from .sdk_robot import connect_sdk
 from .voice import NoSpeechDetected, transcribe, transcribe_recording
-from .wakeword import ExplorationStopped, IdleTick, PickupDetected, WakeListener, strip_wake
+from .wakeword import ExplorationStopped, IdleTick, PersonDetected, PickupDetected, WakeListener, strip_wake
 
 IDLE_ACTION_LABELS = {
     "hum": "summen",
@@ -104,7 +104,7 @@ def choose_idle_action(exploring, idling, previous_idle, idle_intervals, quiet_i
         options.append("grumble")
     if idle_intervals + 1 >= 3 and previous_idle != "comment":
         options.append("comment")
-    if quiet_intervals + 1 >= 7 and previous_idle != "sleep":
+    if quiet_intervals + 1 >= 10 and previous_idle != "sleep":
         options.extend(["sleep"] * 3)
     return random.choice(options)
 
@@ -136,9 +136,11 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
     try:
         if idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
             native_started = bool(robot.reactions_start())
-        wait_range = (30, 60) if planned_action == "explore" else (15, 30)
+        wait_range = (30, 60) if planned_action == "explore" else (8, 16)
         options = {"on_wake": on_wake, "idle_seconds": random.uniform(*wait_range) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
+            if hasattr(robot, "watch_faces"):
+                robot.watch_faces(idling)
             def poll():
                 while not poll_stop.wait(0.5):
                     try:
@@ -150,6 +152,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
             def check_pickup():
                 if robot.take_pickup_event() and idling:
                     raise PickupDetected()
+                if idling and hasattr(robot, "take_face_event") and robot.take_face_event():
+                    raise PersonDetected()
 
             poll_thread = threading.Thread(target=poll, daemon=True)
             poll_thread.start()
@@ -170,6 +174,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
             poll_thread.join(timeout=6)
             if poll_thread.is_alive():
                 print("Hochhebeerkennung konnte nicht rechtzeitig beendet werden.", file=sys.stderr, flush=True)
+        if hasattr(robot, "watch_faces"):
+            robot.watch_faces(False)
         if thread:
             thread.join()
         try:
@@ -292,6 +298,7 @@ def main(argv=None):
                     wants_joke = joke_requested(text, previous_joke)
                     previous_joke = False
                     already_spoken = False
+                    speech_expression = None
                     action_interrupted = False
                     action_interruption_reason = None
                     if pending_enrollment_until and time.monotonic() <= pending_enrollment_until:
@@ -409,6 +416,7 @@ def main(argv=None):
                         print("KI: Antwort wird erstellt …", flush=True)
                         with robot.thinking() if hasattr(robot, "thinking") else nullcontext():
                             answer = conversation.reply(text)
+                        speech_expression = getattr(conversation, "last_expression", None)
                         print("KI: Antwort erhalten.", flush=True)
                         greeting = personality.greeting(face_info.get("name"))
                         if greeting:
@@ -427,11 +435,14 @@ def main(argv=None):
                             answer = "Angehalten."
                     stopped_move = bool(movement and (action_interrupted or getattr(robot, "last_move_interrupted", False)))
                     say_answer = getattr(robot, "say_acknowledgement", robot.say) if stopped_move else robot.say
-                    interrupted = (action_interrupted if already_spoken else bool(say_answer(answer))) or stopped_move
+                    if speech_expression and hasattr(robot, "say_expressive") and not already_spoken and not stopped_move:
+                        interrupted = bool(robot.say_expressive(answer, speech_expression))
+                    else:
+                        interrupted = (action_interrupted if already_spoken else bool(say_answer(answer))) or stopped_move
                     answer_interrupted = interrupted
                     if interrupted:
                         exploring = False
-                        reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else None)
+                        reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else getattr(robot, "last_speech_interrupt_reason", None))
                         if reason != "pickup":
                             idle_enabled = False
                     if not interrupted and wants_joke and not movement and memory_answer is None and capability is None:
@@ -508,6 +519,24 @@ def main(argv=None):
                             print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Leerlaufaktionen beendet.", flush=True)
                         else:
                             print(f"{prefix}: {result.get('message') or 'Aktion abgeschlossen.'}", flush=True)
+                except PersonDetected:
+                    quiet_intervals = 0
+                    print("Person erkannt: Cozmo freut sich …", flush=True)
+                    result = robot.idle_step("happy")
+                    reason = result.get("interrupt_reason")
+                    if reason == "wake":
+                        print("Person erkannt: Aktivierungswort erkannt; Reaktion unterbrochen.", flush=True)
+                        robot.say_acknowledgement("Ja? Sag mir bitte noch einmal, was du möchtest.")
+                        followup = True
+                    elif reason or result.get("interrupted"):
+                        exploring = False
+                        if reason != "pickup":
+                            idle_enabled = False
+                        print("Person erkannt: Reaktion unterbrochen.", flush=True)
+                    elif result.get("failed"):
+                        print("Person erkannt: Reaktion fehlgeschlagen.", flush=True)
+                    else:
+                        print("Person erkannt: Reaktion abgeschlossen.", flush=True)
                 except PickupDetected:
                     idle_intervals = 0
                     quiet_intervals = 0
@@ -546,8 +575,23 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    from .terminal_log import TimestampStream
+    from .terminal_log import DiagnosticLog, TeeStream, TimestampStream, open_diagnostic_log
 
-    sys.stdout = TimestampStream(sys.stdout)
-    sys.stderr = TimestampStream(sys.stderr)
-    raise SystemExit(main())
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    log_stream = None
+    try:
+        try:
+            log_path, log_stream = open_diagnostic_log()
+            log = DiagnosticLog(log_stream)
+            sys.stdout = TimestampStream(TeeStream(original_stdout, log))
+            sys.stderr = TimestampStream(TeeStream(original_stderr, log))
+            print(f"Diagnose: Logdatei {log_path} (enthält Gesprächsinhalte).", flush=True)
+        except OSError:
+            sys.stdout = TimestampStream(original_stdout)
+            sys.stderr = TimestampStream(original_stderr)
+            print("Diagnose: Logdatei konnte nicht erstellt werden; Ausgabe nur im Terminal.", file=sys.stderr, flush=True)
+        raise SystemExit(main())
+    finally:
+        sys.stdout, sys.stderr = original_stdout, original_stderr
+        if log_stream is not None:
+            log_stream.close()

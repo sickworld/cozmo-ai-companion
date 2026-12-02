@@ -99,6 +99,31 @@ class PickupMonitor:
             return pending
 
 
+class PersonMonitor:
+    """React to a newly visible face, with hysteresis and a cooldown."""
+
+    def __init__(self, clock=None, cooldown=45, absence=3):
+        self.clock = clock or time.monotonic
+        self.cooldown = cooldown
+        self.absence = absence
+        self.present = False
+        self.last_seen = None
+        self.last_reaction = None
+
+    def observe(self, visible):
+        now = self.clock()
+        if visible:
+            newly_visible = not self.present
+            self.present = True
+            self.last_seen = now
+            if newly_visible and (self.last_reaction is None or now - self.last_reaction >= self.cooldown):
+                self.last_reaction = now
+                return True
+        elif self.last_seen is not None and now - self.last_seen >= self.absence:
+            self.present = False
+        return False
+
+
 class NativeReactions:
     """Enable the SDK's environmental reactions only during safe idle listening."""
 
@@ -165,6 +190,53 @@ class MotionControl:
     def mark_stopped(self):
         with self.lock:
             self.stopped.set()
+
+
+def gesture_during_speech(robot, control, done, expression):
+    """Make small, interruptible gestures while a spoken answer is active."""
+    from cozmo.util import degrees
+
+    def safe():
+        voltage = getattr(robot, "battery_voltage", None)
+        return (voltage is not None and voltage >= 3.5
+                and not any(getattr(robot, flag, False) for flag in
+                            ("is_on_charger", "is_picked_up", "is_falling", "is_cliff_detected", "is_carrying_block")))
+
+    try:
+        if not safe():
+            return
+        initial_head = robot.head_angle.degrees
+        initial_lift = robot.lift_ratio
+        head_delta = {"talk": 4, "happy": 6, "curious": 5, "thoughtful": -4}[expression]
+        lift_delta = {"talk": 0.08, "happy": 0.15, "curious": 0.06, "thoughtful": 0.04}[expression]
+        step = 0
+        while not done.is_set() and not control.stopped.is_set() and safe():
+            if step % 2 == 0:
+                target = max(-20, min(40, initial_head + (head_delta if step % 4 == 0 else 0)))
+                start = lambda: robot.set_head_angle(degrees(target), max_speed=1.5, in_parallel=True)
+            else:
+                target = max(0.0, min(1.0, initial_lift + (lift_delta if step % 4 == 1 else 0)))
+                start = lambda: robot.set_lift_height(target, max_speed=1.0, in_parallel=True)
+            action = control.start(lambda: None if done.is_set() else start())
+            if action is None:
+                break
+            while action.is_running and not done.wait(0.1):
+                if control.stopped.is_set() or not safe():
+                    break
+            if action.is_running:
+                try:
+                    action.abort()
+                except ValueError:
+                    pass
+            if control.stopped.is_set() or not safe():
+                robot.stop_all_motors()
+                break
+            step += 1
+            done.wait(0.35)
+    except MovementStopped:
+        pass
+    except Exception as exc:
+        print("Sprechgestik nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
 
 
 def find_charger(robot, control=None):
@@ -1023,14 +1095,22 @@ def serve(robot):
     speech_state = {"active": False, "action": None, "interrupted": False, "motion": None,
                     "pending_explore": None, "pickup_interrupted": False}
     pickup_monitor = PickupMonitor()
+    person_monitor = PersonMonitor()
+    face_warning = False
     pickup_shutdown = threading.Event()
     native_reactions = NativeReactions(robot)
 
     def watch_pickup():
         warned = False
+        reaction_warned = False
         while not pickup_shutdown.wait(0.2):
             try:
                 native_reactions.stop_if_unsafe()
+            except Exception as exc:
+                if not reaction_warned:
+                    print("Umweltreaktionen konnten nicht sicher angehalten werden: " + type(exc).__name__, file=sys.stderr, flush=True)
+                    reaction_warned = True
+            try:
                 newly_picked = pickup_monitor.update(bool(getattr(robot, "is_picked_up", False)),
                                                      bool(getattr(robot, "is_falling", False)))
                 if not newly_picked:
@@ -1039,6 +1119,8 @@ def serve(robot):
                     motion = speech_state["motion"] if speech_state["active"] else speech_state["pending_explore"]
                     if motion is not None:
                         speech_state["pickup_interrupted"] = True
+                        if speech_state["active"]:
+                            speech_state["interrupted"] = True
                         motion.mark_stopped()
                 if motion is not None:
                     motion.stop(robot)
@@ -1096,7 +1178,16 @@ def serve(robot):
             if request.get("type") == "close":
                 break
             if request.get("type") == "pickup_poll":
-                send({"ok": True, "pickup": pickup_monitor.take()})
+                person = False
+                if request.get("watch_faces"):
+                    try:
+                        person = person_monitor.observe(next(iter(robot.world.visible_faces), None) is not None)
+                        face_warning = False
+                    except Exception as exc:
+                        if not face_warning:
+                            print("Gesichtserkennung nicht verfügbar: " + type(exc).__name__ + ".", file=sys.stderr, flush=True)
+                            face_warning = True
+                send({"ok": True, "pickup": pickup_monitor.take(), "person": person})
                 continue
             if request.get("type") == "reactions_start":
                 enabled = native_reactions.start()
@@ -1192,8 +1283,12 @@ def serve(robot):
             if request.get("type") != "say" or not isinstance(request.get("text"), str):
                 send({"ok": False, "error": "Unbekannter SDK-Befehl."})
                 continue
+            expression = request.get("expression")
+            if expression is not None and expression not in {"talk", "happy", "curious", "thoughtful"}:
+                raise ValueError("Unbekannte Sprechgestik")
+            speech_motion = MotionControl() if expression else None
             with speech_lock:
-                speech_state.update(active=True, action=None, interrupted=False, motion=None)
+                speech_state.update(active=True, action=None, interrupted=False, motion=speech_motion, pickup_interrupted=False)
             try:
                 delay = request.get("delay", 0)
                 if not isinstance(delay, (int, float)) or not 0 <= delay <= 2:
@@ -1211,7 +1306,21 @@ def serve(robot):
                         # Slightly slower speech improves intelligibility while keeping Cozmo's voice.
                         action = robot.say_text(segment, use_cozmo_voice=True, duration_scalar=1.12)
                         speech_state["action"] = action
-                    action.wait_for_completed(timeout=60)
+                    gestures_done = threading.Event()
+                    gesture_thread = None
+                    if speech_motion:
+                        gesture_thread = threading.Thread(target=gesture_during_speech,
+                                                          args=(robot, speech_motion, gestures_done, expression), daemon=True)
+                        gesture_thread.start()
+                    try:
+                        action.wait_for_completed(timeout=60)
+                    finally:
+                        gestures_done.set()
+                        if gesture_thread:
+                            gesture_thread.join(timeout=3)
+                            if gesture_thread.is_alive():
+                                speech_motion.stop(robot)
+                                raise RuntimeError("Sprechgestik konnte nicht rechtzeitig beendet werden.")
                     with speech_lock:
                         speech_state["action"] = None
                         interrupted = speech_state["interrupted"]
@@ -1221,10 +1330,14 @@ def serve(robot):
                         raise RuntimeError("Cozmo konnte die Sprachausgabe nicht ausführen.")
                 with speech_lock:
                     interrupted = speech_state["interrupted"]
-                send({"ok": True, "interrupted": interrupted})
+                    pickup_interrupted = speech_state["pickup_interrupted"]
+                response = {"ok": True, "interrupted": interrupted}
+                if interrupted and pickup_interrupted:
+                    response["interrupt_reason"] = "pickup"
+                send(response)
             finally:
                 with speech_lock:
-                    speech_state.update(active=False, action=None)
+                    speech_state.update(active=False, action=None, motion=None, pickup_interrupted=False)
         except SDKDisconnected as exc:
             send({"ok": False, "error": str(exc)})
         except Exception as exc:
