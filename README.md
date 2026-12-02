@@ -66,7 +66,7 @@ Image descriptions use `gpt-4o-mini` by default; override it with `COSMOBOT_VISI
 
 ## Conversation and microphone
 
-If you say only the wake phrase, Cozmo replies “Ja?” and, in SDK mode, plays a short tone once the microphone is open for your question. **Speak after the tone ends.** If Cozmo cannot play it, the Mac attempts a fallback tone. The same tone marks the follow-up window of up to twelve seconds after each answer. After a longer pause, or after a recognized “Stopp”, it waits for a new wake phrase. Press Ctrl+C to exit.
+If you say only the wake phrase, Cozmo replies “Ja?” and, in SDK mode, plays a short rising two-note cue once the microphone is open for your question. **Speak after the cue ends.** If Cozmo cannot play it, the Mac attempts a fallback tone. `Hörsignal:` logs which cue was played. The same cue marks the follow-up window of up to twelve seconds after each answer. After a longer pause, or after a recognized “Stopp”, it waits for a new wake phrase. Press Ctrl+C to exit. The revised cue still needs hardware testing.
 
 Wake recording ends after roughly 0.8 seconds of silence. This makes wake-only replies quicker but can cut off a question if you pause longer after the wake phrase.
 

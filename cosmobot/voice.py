@@ -21,6 +21,7 @@ def _play_ready_cue(ready_cue):
     # A transport error must propagate: the SDK response stream may no longer
     # be synchronized, so starting another SDK command would be unsafe.
     if ready_cue() is not False:
+        print("Hörsignal: Cozmo hat den Bereitschaftston abgespielt.", flush=True)
         return
     try:
         subprocess.run(["/usr/bin/afplay", "/System/Library/Sounds/Tink.aiff"],

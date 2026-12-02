@@ -1440,7 +1440,9 @@ def serve(robot):
                 played = False
                 try:
                     from cozmo.song import NoteDurations, NoteTypes, SongNote
-                    action = robot.play_song([SongNote(NoteTypes.C3, NoteDurations.Quarter)], in_parallel=True)
+                    notes = [SongNote(NoteTypes.G2, NoteDurations.Quarter),
+                             SongNote(NoteTypes.C3, NoteDurations.Quarter)]
+                    action = robot.play_song(notes, in_parallel=True)
                     action.wait_for_completed(timeout=4)
                     played = not action.has_failed
                 except Exception as exc:

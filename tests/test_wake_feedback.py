@@ -211,6 +211,11 @@ class WakeFeedbackTests(unittest.TestCase):
             _play_ready_cue(lambda: False)
         self.assertEqual(run.call_args.args[0][0], "/usr/bin/afplay")
 
+    def test_robot_ready_cue_reports_success_after_playback(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            _play_ready_cue(lambda: True)
+        self.assertIn("Cozmo hat den Bereitschaftston abgespielt", output.getvalue())
+
     def test_followup_passes_robot_ready_cue_to_the_open_microphone(self):
         robot = SimpleNamespace(say=Mock(return_value=None), listening_cue=lambda: True)
         with patch("cosmobot.__main__.openai_conversation", return_value=SimpleNamespace(client=object())), \
@@ -240,12 +245,12 @@ class WakeFeedbackTests(unittest.TestCase):
             record_wav(6, SimpleNamespace(RawInputStream=Stream), wait_seconds=1, ready_cue=cue, on_ready=on_ready)
         on_ready.assert_not_called()
 
-    def test_sdk_ready_cue_plays_one_note_in_parallel(self):
+    def test_sdk_ready_cue_plays_ascending_two_note_signal_in_parallel(self):
         calls = []
         action = SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: None)
         robot = SimpleNamespace(is_picked_up=False, is_falling=False,
                                 play_song=lambda notes, **kwargs: (calls.append((notes, kwargs)) or action))
-        song = SimpleNamespace(NoteDurations=SimpleNamespace(Quarter="quarter"), NoteTypes=SimpleNamespace(C3="C3"),
+        song = SimpleNamespace(NoteDurations=SimpleNamespace(Quarter="quarter"), NoteTypes=SimpleNamespace(G2="G2", C3="C3"),
                                SongNote=lambda pitch, duration: (pitch, duration))
         output = io.StringIO()
         with patch.dict(sys.modules, {"cozmo": SimpleNamespace(song=song), "cozmo.song": song}), \
@@ -254,13 +259,13 @@ class WakeFeedbackTests(unittest.TestCase):
             serve(robot)
         responses = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertTrue(responses[1]["played"])
-        self.assertEqual(calls, [([("C3", "quarter")], {"in_parallel": True})])
+        self.assertEqual(calls, [([("G2", "quarter"), ("C3", "quarter")], {"in_parallel": True})])
 
     def test_sdk_ready_cue_timeout_is_aborted_and_reported_for_fallback(self):
         aborted = Mock()
         action = SimpleNamespace(is_running=True, abort=aborted, wait_for_completed=Mock(side_effect=TimeoutError()))
         robot = SimpleNamespace(is_picked_up=False, is_falling=False, play_song=lambda *args, **kwargs: action)
-        song = SimpleNamespace(NoteDurations=SimpleNamespace(Quarter="quarter"), NoteTypes=SimpleNamespace(C3="C3"),
+        song = SimpleNamespace(NoteDurations=SimpleNamespace(Quarter="quarter"), NoteTypes=SimpleNamespace(G2="G2", C3="C3"),
                                SongNote=lambda pitch, duration: (pitch, duration))
         output = io.StringIO()
         with patch.dict(sys.modules, {"cozmo": SimpleNamespace(song=song), "cozmo.song": song}), \
