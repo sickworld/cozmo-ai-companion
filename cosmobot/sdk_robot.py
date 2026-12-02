@@ -57,13 +57,13 @@ class SDKRobot:
         if self.interrupt_listener and interruptible:
             def watch():
                 try:
+                    def interrupt(reason):
+                        interrupt_reason.append(reason)
+                        self.send({"type": "interrupt"})
                     if exploration:
-                        def interrupt(reason):
-                            interrupt_reason.append(reason)
-                            self.send({"type": "interrupt"})
                         self.interrupt_listener.listen_for_exploration_interrupt(stop_event, interrupt)
                     else:
-                        self.interrupt_listener.listen_for_stop(stop_event, lambda: self.send({"type": "interrupt"}))
+                        self.interrupt_listener.listen_for_stop(stop_event, lambda: interrupt("stop"))
                 except Exception as exc:
                     print(f"Sprachunterbrechung nicht verfügbar: {type(exc).__name__}.", file=sys.stderr, flush=True)
                     if exploration:
@@ -75,10 +75,18 @@ class SDKRobot:
             response = self.receive(timeout=timeout)
             if not response.get("ok"):
                 raise RuntimeError(response.get("error", "Der SDK-Befehl ist fehlgeschlagen."))
-            if response.get("interrupted"):
-                print("Unterbrochen.", flush=True)
+            robot_reason = response.get("interrupt_reason")
             if interrupt_reason:
                 response["interrupt_reason"] = interrupt_reason[0]
+            if response.get("interrupted"):
+                reasons = {"pickup": "Hochheben", "wake": "Aktivierungswort", "stop": "Stopp",
+                           "monitor_error": "Mikrofonüberwachung nicht verfügbar"}
+                reason = response.get("interrupt_reason")
+                detail = reasons.get(reason, "Grund nicht gemeldet")
+                if robot_reason and reason != robot_reason:
+                    detail += "; zusätzlich " + reasons.get(robot_reason, "Roboterereignis")
+                sys.stdout.write("Unterbrochen: " + detail + ".\n")
+                sys.stdout.flush()
             return response
         finally:
             stop_event.set()
@@ -90,7 +98,7 @@ class SDKRobot:
     def say(self, text, interruptible=True):
         print(f"Cozmo: {text}")
         self.last_speech_interrupt_reason = None
-        response = self.command({"type": "say", "text": text}, timeout=90, interruptible=interruptible)
+        response = self.command({"type": "say", "text": text}, timeout=90, interruptible=interruptible, exploration=interruptible)
         self.last_speech_interrupt_reason = response.get("interrupt_reason")
         return bool(response.get("interrupted"))
 
@@ -98,7 +106,7 @@ class SDKRobot:
         print(f"Cozmo: {text}")
         print(f"Sprechgestik: {expression} …", flush=True)
         self.last_speech_interrupt_reason = None
-        response = self.command({"type": "say", "text": text, "expression": expression}, timeout=90, interruptible=True)
+        response = self.command({"type": "say", "text": text, "expression": expression}, timeout=90, interruptible=True, exploration=True)
         self.last_speech_interrupt_reason = response.get("interrupt_reason")
         return bool(response.get("interrupted"))
 
@@ -107,19 +115,24 @@ class SDKRobot:
 
     def laugh(self):
         print("Cozmo: Ha, ha, ha!")
-        response = self.command({"type": "say", "text": "Ha, ha, ha!", "delay": 0.6}, timeout=90, interruptible=True)
+        self.last_speech_interrupt_reason = None
+        response = self.command({"type": "say", "text": "Ha, ha, ha!", "delay": 0.6}, timeout=90, interruptible=True, exploration=True)
+        self.last_speech_interrupt_reason = response.get("interrupt_reason")
         return bool(response.get("interrupted"))
 
     def move(self, direction):
         timeout = 120 if direction in {"dock", "dance", "song", "stamp", "stretch"} else 45 if direction == "highfive" else 40 if direction in {"forward_left", "forward_right"} else 30
-        response = self.command({"type": "move", "direction": direction}, timeout=timeout, interruptible=True)
+        response = self.command({"type": "move", "direction": direction}, timeout=timeout, interruptible=True, exploration=True)
         self.last_move_interrupted = bool(response.get("interrupted"))
         self.last_move_interrupt_reason = response.get("interrupt_reason")
         self.last_move_succeeded = bool(response.get("completed"))
         return response["message"]
 
     def look_after_move(self, return_angle):
-        return self.command({"type": "look_after_move", "return_angle": return_angle}, timeout=30, interruptible=True)
+        return self.command({"type": "look_after_move", "return_angle": return_angle}, timeout=30, interruptible=True, exploration=True)
+
+    def look_for_person(self):
+        return self.command({"type": "look_wake"}, timeout=40, interruptible=True)
 
     def explore_step(self):
         if self.interrupt_listener is None:
@@ -161,7 +174,7 @@ class SDKRobot:
             return pending
 
     def pickup_reaction(self):
-        return self.command({"type": "idle", "kind": "pickup"}, timeout=30, interruptible=True)
+        return self.command({"type": "idle", "kind": "pickup"}, timeout=30, interruptible=True, exploration=True)
 
     def reactions_start(self):
         return self.command({"type": "reactions_start"}, timeout=5).get("enabled", False)
@@ -170,7 +183,7 @@ class SDKRobot:
         self.command({"type": "reactions_stop"}, timeout=5)
 
     def grumble(self, wtf=False):
-        return self.command({"type": "idle", "kind": "wtf" if wtf else "grumble"}, timeout=30, interruptible=True)
+        return self.command({"type": "idle", "kind": "wtf" if wtf else "grumble"}, timeout=30, interruptible=True, exploration=True)
 
     def capability(self, capability, value=None):
         return self.command({"type": "capability", "name": capability, "value": value}, timeout=80 if capability == "enroll" else 55)

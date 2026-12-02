@@ -267,6 +267,200 @@ class PickupAndSleepTests(unittest.TestCase):
         results = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(results[1:], [{"ok": True, "pickup": False, "person": False}] * 2)
 
+    def test_new_pickup_sensor_edge_does_not_abort_a_motor_free_pickup_reaction(self):
+        class Input:
+            def __init__(self):
+                self.lines = queue.Queue()
+            def __iter__(self):
+                return self
+            def __next__(self):
+                line = self.lines.get(timeout=3)
+                if line is None:
+                    raise StopIteration
+                return line
+
+        started = threading.Event()
+        sampled = threading.Event()
+        abort_called = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class Animation:
+            is_running = True
+            has_failed = False
+            def wait_for_completed(self, timeout):
+                started.set()
+                if not release.wait(2):
+                    raise RuntimeError("reaction not released")
+                self.is_running = False
+
+        speech = SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: None)
+
+        class Robot:
+            picked = False
+            is_falling = False
+            @property
+            def is_picked_up(self):
+                if self.picked:
+                    sampled.set()
+                return self.picked
+            def play_anim_trigger(self, *args, **kwargs):
+                return Animation()
+            def say_text(self, text, **kwargs):
+                calls.append("say")
+                return speech
+            def abort_all_actions(self):
+                abort_called.set()
+                release.set()
+            def stop_all_motors(self):
+                pass
+
+        robot = Robot()
+        source, output = Input(), io.StringIO()
+        anim = SimpleNamespace(Triggers=SimpleNamespace(CodeLabFrustrated="angry"))
+        util = SimpleNamespace(degrees=lambda n: n)
+        with patch.dict("sys.modules", {"cozmo": SimpleNamespace(anim=anim, util=util), "cozmo.anim": anim, "cozmo.util": util}), \
+             patch("sys.stdin", source), patch("cosmobot.sdk_worker.protocol_output", output):
+            worker = threading.Thread(target=serve, args=(robot,))
+            worker.start()
+            source.lines.put('{"type":"idle","kind":"pickup"}\n')
+            self.assertTrue(started.wait(2))
+            robot.picked = True
+            self.assertTrue(sampled.wait(2))
+            self.assertFalse(abort_called.wait(0.35))
+            release.set()
+            source.lines.put('{"type":"close"}\n')
+            source.lines.put(None)
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(calls, ["say"])
+        responses = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertFalse(responses[1]["interrupted"])
+
+    def test_explicit_interrupt_still_aborts_pickup_reaction(self):
+        class Input:
+            def __init__(self):
+                self.lines = queue.Queue()
+            def __iter__(self):
+                return self
+            def __next__(self):
+                line = self.lines.get(timeout=3)
+                if line is None:
+                    raise StopIteration
+                return line
+        started = threading.Event()
+        aborted = threading.Event()
+        calls = []
+
+        class Animation:
+            is_running = True
+            has_failed = False
+            def wait_for_completed(self, timeout):
+                started.set()
+                if not aborted.wait(2):
+                    raise RuntimeError("reaction not interrupted")
+            def abort(self):
+                self.is_running = False
+                self.has_failed = True
+                aborted.set()
+
+        animation = Animation()
+        robot = SimpleNamespace(is_picked_up=False, is_falling=False,
+                                play_anim_trigger=lambda *args, **kwargs: animation,
+                                say_text=lambda *args, **kwargs: calls.append("say"),
+                                abort_all_actions=animation.abort, stop_all_motors=lambda: calls.append("stop"))
+        source, output = Input(), io.StringIO()
+        anim = SimpleNamespace(Triggers=SimpleNamespace(CodeLabFrustrated="angry"))
+        util = SimpleNamespace(degrees=lambda n: n)
+        with patch.dict("sys.modules", {"cozmo": SimpleNamespace(anim=anim, util=util), "cozmo.anim": anim, "cozmo.util": util}), \
+             patch("sys.stdin", source), patch("cosmobot.sdk_worker.protocol_output", output):
+            worker = threading.Thread(target=serve, args=(robot,))
+            worker.start()
+            source.lines.put('{"type":"idle","kind":"pickup"}\n')
+            self.assertTrue(started.wait(2))
+            source.lines.put('{"type":"interrupt"}\n')
+            self.assertTrue(aborted.wait(2))
+            source.lines.put('{"type":"close"}\n')
+            source.lines.put(None)
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(calls, ["stop"])
+        responses = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertTrue(responses[1]["interrupted"])
+
+    def test_pickup_sensor_edge_does_not_cancel_queued_motor_free_reaction(self):
+        queued = threading.Event()
+        sampled = threading.Event()
+        blocked = threading.Event()
+        release = threading.Event()
+        cancelled = threading.Event()
+        calls = []
+
+        class Input:
+            def __init__(self):
+                self.lines = queue.Queue()
+            def __iter__(self):
+                return self
+            def __next__(self):
+                line = self.lines.get(timeout=3)
+                if line is None:
+                    raise StopIteration
+                if '"type":"pickup_poll"' in line:
+                    queued.set()
+                return line
+
+        action = SimpleNamespace(is_running=False, has_failed=False, wait_for_completed=lambda timeout: None)
+
+        class Robot:
+            picked = False
+            is_falling = False
+            @property
+            def is_picked_up(self):
+                if self.picked:
+                    sampled.set()
+                return self.picked
+            def play_anim_trigger(self, *args, **kwargs):
+                return action
+            def say_text(self, text, **kwargs):
+                calls.append("say")
+                return action
+            def abort_all_actions(self):
+                cancelled.set()
+            def stop_all_motors(self):
+                pass
+
+        def capability(robot, name, value=None):
+            blocked.set()
+            if not release.wait(2):
+                raise RuntimeError("capability not released")
+            return {"message": "ok"}
+
+        robot = Robot()
+        source, output = Input(), io.StringIO()
+        anim = SimpleNamespace(Triggers=SimpleNamespace(CodeLabFrustrated="angry"))
+        util = SimpleNamespace(degrees=lambda n: n)
+        with patch.dict("sys.modules", {"cozmo": SimpleNamespace(anim=anim, util=util), "cozmo.anim": anim, "cozmo.util": util}), \
+             patch("sys.stdin", source), patch("cosmobot.sdk_worker.protocol_output", output), \
+             patch("cosmobot.sdk_worker.robot_capability", side_effect=capability):
+            worker = threading.Thread(target=serve, args=(robot,))
+            worker.start()
+            source.lines.put('{"type":"capability","name":"battery"}\n')
+            self.assertTrue(blocked.wait(2))
+            source.lines.put('{"type":"idle","kind":"pickup"}\n')
+            source.lines.put('{"type":"pickup_poll"}\n')
+            self.assertTrue(queued.wait(2))
+            robot.picked = True
+            self.assertTrue(sampled.wait(2))
+            self.assertFalse(cancelled.wait(0.35))
+            release.set()
+            source.lines.put('{"type":"close"}\n')
+            source.lines.put(None)
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(calls, ["say"])
+        responses = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertFalse(responses[2]["interrupted"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -100,13 +100,36 @@ def choose_idle_action(exploring, idling, previous_idle, idle_intervals, quiet_i
     if not idling:
         return None
     options = [kind for kind in ("hum", "blink", "curious", "happy", "sneeze", "head_up", "head_down", "stamp", "stretch", "arm", "rock") if kind != previous_idle]
-    if idle_intervals + 1 >= 3 and previous_idle != "grumble":
+    if idle_intervals + 1 >= 5 and previous_idle != "grumble":
         options.append("grumble")
-    if idle_intervals + 1 >= 3 and previous_idle != "comment":
+    if idle_intervals + 1 >= 5 and previous_idle != "comment":
         options.append("comment")
-    if quiet_intervals + 1 >= 10 and previous_idle != "sleep":
+    if quiet_intervals + 1 >= 16 and previous_idle != "sleep":
         options.extend(["sleep"] * 3)
     return random.choice(options)
+
+
+def choose_idle_wait():
+    """Mix short pauses with occasional longer rests for a less regular rhythm."""
+    roll = random.random()
+    bounds = (3, 5) if roll < 0.25 else (5, 10) if roll < 0.85 else (10, 16)
+    return random.uniform(*bounds)
+
+
+def acknowledge_interrupted_action(robot):
+    """Acknowledge wake, then look for the person before reopening conversation."""
+    if not hasattr(robot, "look_for_person"):
+        robot.say_acknowledgement("Ja? Sag mir bitte noch einmal, was du möchtest.")
+        return None
+    robot.say_acknowledgement("Ja?")
+    print("Gesichtssuche: Ich schaue nach dir …", flush=True)
+    result = robot.look_for_person()
+    if result.get("interrupted"):
+        print("Gesichtssuche: unterbrochen.", flush=True)
+        return result.get("interrupt_reason") or "stop"
+    print("Gesichtssuche: " + result.get("message", "abgeschlossen."), flush=True)
+    robot.say_acknowledgement("Sag mir bitte noch einmal, was du möchtest.")
+    return None
 
 
 def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, planned_action=None):
@@ -136,8 +159,7 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
     try:
         if idling and hasattr(robot, "reactions_start") and hasattr(robot, "reactions_stop"):
             native_started = bool(robot.reactions_start())
-        wait_range = (30, 60) if planned_action == "explore" else (8, 16)
-        options = {"on_wake": on_wake, "idle_seconds": random.uniform(*wait_range) if exploring or idling else (60 if hasattr(robot, "capability") else None)}
+        options = {"on_wake": on_wake, "idle_seconds": choose_idle_wait() if exploring or idling else (60 if hasattr(robot, "capability") else None)}
         if hasattr(robot, "poll_pickup") and hasattr(robot, "take_pickup_event"):
             if hasattr(robot, "watch_faces"):
                 robot.watch_faces(idling)
@@ -165,6 +187,8 @@ def listen_for_wake(listener, robot, seconds, exploring=False, idling=False, pla
                 print(f"Leerlauf: Geplant: {label} nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache; Zustand wird vorher geprüft.", flush=True)
             else:
                 print(f"Leerlauf: Warte auf 'Hallo Cozmo'; nächste Aktion nach etwa {round(options['idle_seconds'])} Sekunden ohne Ansprache.", flush=True)
+        elif hasattr(robot, "idle_step"):
+            print("Leerlauf: Eigenständige Aktionen sind aus; sag 'Hey Cozmo, sei wieder lebendig'.", flush=True)
         recording = listener.listen(seconds, **options)
         print("Aktivierung: Aufnahme beendet; Zuhör-Anzeige wird geschlossen …", flush=True)
         return recording
@@ -219,7 +243,8 @@ def main(argv=None):
             low_battery_announced = False
             pending_enrollment_until = 0
             previous_joke = False
-            exploring = False
+            exploring = bool(listener and hasattr(robot, "explore_step"))
+            exploration_requested = exploring
             idle_enabled = bool(listener and hasattr(robot, "idle_step"))
             previous_idle = None
             idle_intervals = 0
@@ -229,6 +254,8 @@ def main(argv=None):
             if automatic:
                 print("Bereit. Sag 'Hallo Cozmo'. Mit Ctrl+C beenden." if listener else
                       "Bereit. Ich höre automatisch zu. Mit Ctrl+C beenden.", flush=True)
+                if exploring:
+                    print("Erkunden: Automatische kurze Fahrten und Drehungen aktiv; mit 'Stopp' beenden.", flush=True)
             else:
                 print("Bereit. /ende beendet das Gespräch.")
             if listener and hasattr(robot, "capability"):
@@ -298,6 +325,7 @@ def main(argv=None):
                     wants_joke = joke_requested(text, previous_joke)
                     previous_joke = False
                     already_spoken = False
+                    wake_followup = False
                     speech_expression = None
                     action_interrupted = False
                     action_interruption_reason = None
@@ -355,6 +383,7 @@ def main(argv=None):
                     elif capability == "explore_on":
                         if listener and hasattr(robot, "explore_step"):
                             exploring = True
+                            exploration_requested = True
                             answer = "Ich erkunde ein bisschen. Sag Stopp, wenn ich aufhören soll."
                         else:
                             answer = "Zum Erkunden brauche ich den SDK-Modus mit Aktivierungswort und Mikrofon."
@@ -364,6 +393,7 @@ def main(argv=None):
                             idle_enabled = False
                             answer = "Ich bleibe ruhig."
                         else:
+                            exploration_requested = False
                             answer = "Ich höre mit dem Erkunden auf."
                     elif capability == "idle_off":
                         idle_enabled = False
@@ -372,6 +402,9 @@ def main(argv=None):
                     elif capability == "idle_on":
                         if listener and hasattr(robot, "idle_step"):
                             idle_enabled = True
+                            exploring = exploration_requested
+                            if exploring:
+                                print("Erkunden: Automatische kurze Fahrten und Drehungen wieder aktiv.", flush=True)
                             answer = "Na klar, ich bin wieder lebendig!"
                         else:
                             answer = "Dafür brauche ich den SDK-Modus mit Aktivierungswort."
@@ -434,24 +467,42 @@ def main(argv=None):
                             action_interruption_reason = look_result.get("interrupt_reason")
                             answer = "Angehalten."
                     stopped_move = bool(movement and (action_interrupted or getattr(robot, "last_move_interrupted", False)))
+                    stopped_move_reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else None)
                     say_answer = getattr(robot, "say_acknowledgement", robot.say) if stopped_move else robot.say
                     if speech_expression and hasattr(robot, "say_expressive") and not already_spoken and not stopped_move:
                         interrupted = bool(robot.say_expressive(answer, speech_expression))
+                    elif stopped_move and stopped_move_reason == "wake":
+                        interrupted = True
                     else:
                         interrupted = (action_interrupted if already_spoken else bool(say_answer(answer))) or stopped_move
                     answer_interrupted = interrupted
                     if interrupted:
-                        exploring = False
-                        reason = action_interruption_reason or (getattr(robot, "last_move_interrupt_reason", None) if stopped_move else getattr(robot, "last_speech_interrupt_reason", None))
-                        if reason != "pickup":
+                        reason = stopped_move_reason or action_interruption_reason
+                        if reason is None and not already_spoken and not stopped_move:
+                            reason = getattr(robot, "last_speech_interrupt_reason", None)
+                        if reason == "wake" and listener:
+                            search_interruption = acknowledge_interrupted_action(robot)
+                            wake_followup = search_interruption is None
+                            if search_interruption and search_interruption != "pickup":
+                                exploring = False
+                                idle_enabled = False
+                        elif reason != "pickup":
+                            exploring = False
                             idle_enabled = False
                     if not interrupted and wants_joke and not movement and memory_answer is None and capability is None:
                         previous_joke = True
                         if hasattr(robot, "laugh"):
                             interrupted = bool(robot.laugh())
                             if interrupted:
-                                exploring = False
-                                idle_enabled = False
+                                if getattr(robot, "last_speech_interrupt_reason", None) == "wake" and listener:
+                                    search_interruption = acknowledge_interrupted_action(robot)
+                                    wake_followup = search_interruption is None
+                                    if search_interruption and search_interruption != "pickup":
+                                        exploring = False
+                                        idle_enabled = False
+                                else:
+                                    exploring = False
+                                    idle_enabled = False
                     if answer_interrupted and not movement and memory_answer is None and capability in {None, "vision"} and hasattr(conversation, "mark_interrupted"):
                         conversation.mark_interrupted()
                     if not interrupted and hasattr(robot, "capability"):
@@ -466,8 +517,8 @@ def main(argv=None):
                         # Let the robot's speaker fall silent before reopening the microphone.
                         time.sleep(0.6)
                         if listener:
-                            followup = not interrupted
-                            if interrupted:
+                            followup = wake_followup or not interrupted
+                            if interrupted and not wake_followup:
                                 print("Ich warte wieder auf 'Hallo Cozmo' oder 'Hey Cozmo'.", flush=True)
                 except IdleTick:
                     battery = robot.capability("battery")
@@ -503,20 +554,27 @@ def main(argv=None):
                         if reason == "wake":
                             # The wake phrase may have included words while the action was ending.
                             print(f"{prefix}: Aktivierungswort erkannt; Aktion unterbrochen.", flush=True)
-                            robot.say_acknowledgement("Ja? Sag mir bitte noch einmal, was du möchtest.")
-                            followup = True
+                            search_interruption = acknowledge_interrupted_action(robot)
+                            followup = search_interruption is None
+                            if search_interruption and search_interruption != "pickup":
+                                exploring = False
+                                idle_enabled = False
                         elif reason or result.get("interrupted"):
-                            exploring = False
                             if reason != "pickup":
+                                exploring = False
                                 idle_enabled = False
                             detail = "Mikrofonüberwachung nicht verfügbar" if reason == "monitor_error" else "Hochheben erkannt" if reason == "pickup" else "unterbrochen"
                             print(f"{prefix}: {detail}; Aktion beendet.", flush=True)
                         elif result.get("paused") and do_explore:
-                            exploring = False
+                            if not result.get("temporary"):
+                                exploring = False
                             print(f"Erkunden: {result.get('message') or 'Aktion pausiert.'}", flush=True)
                         elif result.get("failed") and not do_explore:
-                            idle_enabled = False
-                            print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Leerlaufaktionen beendet.", flush=True)
+                            if result.get("recoverable"):
+                                print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Ich versuche später etwas anderes.", flush=True)
+                            else:
+                                idle_enabled = False
+                                print(f"Leerlauf: {result.get('message') or 'Aktion fehlgeschlagen.'} Leerlaufaktionen beendet.", flush=True)
                         else:
                             print(f"{prefix}: {result.get('message') or 'Aktion abgeschlossen.'}", flush=True)
                 except PersonDetected:
@@ -526,11 +584,14 @@ def main(argv=None):
                     reason = result.get("interrupt_reason")
                     if reason == "wake":
                         print("Person erkannt: Aktivierungswort erkannt; Reaktion unterbrochen.", flush=True)
-                        robot.say_acknowledgement("Ja? Sag mir bitte noch einmal, was du möchtest.")
-                        followup = True
+                        search_interruption = acknowledge_interrupted_action(robot)
+                        followup = search_interruption is None
+                        if search_interruption and search_interruption != "pickup":
+                            exploring = False
+                            idle_enabled = False
                     elif reason or result.get("interrupted"):
-                        exploring = False
                         if reason != "pickup":
+                            exploring = False
                             idle_enabled = False
                         print("Person erkannt: Reaktion unterbrochen.", flush=True)
                     elif result.get("failed"):
@@ -543,9 +604,21 @@ def main(argv=None):
                     print("Hochheben erkannt: Cozmo schimpft …", flush=True)
                     result = robot.pickup_reaction()
                     if result.get("interrupted"):
-                        exploring = False
-                        idle_enabled = False
-                        followup = False
+                        reason = result.get("interrupt_reason")
+                        if reason == "wake":
+                            search_interruption = acknowledge_interrupted_action(robot)
+                            followup = search_interruption is None
+                            if search_interruption and search_interruption != "pickup":
+                                exploring = False
+                                idle_enabled = False
+                        elif reason in {"stop", "monitor_error"}:
+                            exploring = False
+                            idle_enabled = False
+                            followup = False
+                            print("Hochheben: Eigenständige Aktionen sind ausgeschaltet.", flush=True)
+                        else:
+                            followup = False
+                            print("Hochheben: Unterbrochen; eigenständige Aktionen bleiben aktiv.", flush=True)
                     detail = result.get("message") or ("Reaktion unterbrochen." if result.get("interrupted") else "Reaktion abgeschlossen.")
                     print("Hochheben: " + detail, flush=True)
                 except ExplorationStopped:
